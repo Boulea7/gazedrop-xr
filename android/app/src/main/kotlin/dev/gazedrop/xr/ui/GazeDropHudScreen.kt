@@ -549,7 +549,7 @@ private fun KiroshiRadarPanel(
                         fontSize = 14.sp,
                     )
                 }
-            } else {
+            } else if (state.peers.size <= 3) {
                 state.peers.forEach { placement ->
                     val nodeColor = GazeDropPalette.parseHexOrDefault(placement.peer.avatarColor)
                     val cx = (placement.normX * widthPx).roundToInt()
@@ -575,6 +575,38 @@ private fun KiroshiRadarPanel(
                             )
                         },
                     )
+                }
+            } else {
+                // Non-overlapping 2-column tactical grid over animated radar sweep when 4+ LAN peers are present
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 72.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    state.peers.chunked(2).forEach { rowPeers ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            rowPeers.forEach { placement ->
+                                val nodeColor = GazeDropPalette.parseHexOrDefault(placement.peer.avatarColor)
+                                RadarPeerNodeCard(
+                                    placement = placement,
+                                    copy = copy,
+                                    accent = nodeColor,
+                                    onEnterHover = { onPeerEnterHover(placement.peer.peerId) },
+                                    onExitHover = onPeerExitHover,
+                                    onClick = { onPeerTap(placement) },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            if (rowPeers.size == 1) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
+                        }
+                    }
                 }
             }
 
