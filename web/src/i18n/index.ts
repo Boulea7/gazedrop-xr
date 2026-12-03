@@ -1,191 +1,83 @@
 export type Locale = 'zh-CN' | 'en'
 
-export interface CopyBundle {
-  appTitle: string
-  tagline: string
-  statusOnline: string
-  statusConnecting: string
-  statusOffline: string
-  rescan: string
-  radarTitle: string
-  radarSubtitle: string
-  radarEmptyTitle: string
-  radarEmptyHint: string
-  selfLabel: string
-  lockedBadge: string
-  lookToLock: string
-  unlock: string
-  sigilCaption: string
-  deckTitle: string
-  tabCapsule: string
-  tabFile: string
-  tabScan: string
-  packWorkspace: string
-  packing: string
-  summaryLabel: string
-  summaryPlaceholder: string
-  promptLabel: string
-  promptPlaceholder: string
-  targetAgentLabel: string
-  beamCapsule: string
-  pickFileHint: string
-  beamFile: string
-  clipboardLabel: string
-  clipboardPlaceholder: string
-  beamClipboard: string
-  requireConsent: string
-  scanTitle: string
-  scanPickImage: string
-  scanHintPlaceholder: string
-  scanning: string
-  beamDossier: string
-  recentReceipts: string
-  noReceipts: string
-  consentBadge: string
-  consentTitleCapsule: string
-  consentTitleFile: string
-  consentFrom: string
-  consentSigil: string
-  consentSave: string
-  consentDispatch: string
-  consentReject: string
-  lockFirst: string
-  dropOntoPeerHint: string
-  clipboardSentLabel: string
-  errLockFailed: string
-  errPackFailed: string
-  errBeamCapsuleFailed: string
-  errBeamFileFailed: string
-  errBeamClipboardFailed: string
-  errScanFailed: string
-  errBeamDossierFailed: string
+const zh = {
+  send: '发送', inbox: '收件箱', activity: '传输记录', navigation: '文件传输',
+  nearby: '附近的设备', nearbyHint: '在同一网络的另一台设备上打开 GazeDrop，然后选择收件设备。',
+  refresh: '刷新', refreshing: '正在刷新…', noPeers: '附近还没有设备',
+  online: '本机已连接', offline: '本机服务未连接', connecting: '正在连接本机…',
+  offlineHint: '请在这台 Mac 上启动 gazedropd，然后重新连接。', reconnect: '重新连接',
+  pair: '配对', pairing: '正在配对…', back: '其他设备', to: '发送给',
+  compare: '核对配对码', compareHint: '请确认对方设备上显示的四个符号与下方一致。',
+  confirmed: '配对码一致', cancel: '取消', disconnect: '解除配对',
+  choose: '选择文件', change: '更换文件', anotherFile: '再发一个文件', dropHint: '或从这台 Mac 中选择一个文件。',
+  steps: '文件投送进度', stepPair: '配对', stepFile: '选文件', stepDeliver: '送达', stepReceive: '接收确认', stepDone: '已完成', stepStopped: '未完成',
+  dropTitle: '拖入文件', oneFile: '每次可投送一个文件，请重新选择。', selectHint: '对方确认接收后，文件才会保存。', sendFile: '发送文件',
+  sending: '正在发送…', preparing: '正在准备文件…', sent: '文件已送达', acceptedByPeer: '对方已接收',
+  pending: '等待对方确认', received: '已接收', saved: '已保存', rejected: '已拒绝', failed: '传输失败',
+  unverified: '未获得校验回执', verified: 'SHA-256 已核对', transfer: '传输中', unknown: '状态待确认',
+  incomingPair: '对方正在核对配对码', inboxHint: '核对发送设备与配对码后，决定是否保存。',
+  noInbox: '没有待接收的文件', noInboxHint: '在对方设备上选择本机后，文件会出现在这里。',
+  noActivity: '还没有传输记录', noActivityHint: '已发送和接收的文件会显示在这里。',
+  from: '来自', code: '配对码', save: '确认保存', reject: '拒绝', saving: '正在处理…',
+  file: '文件', contextFile: '上下文文件', device: '设备', none: '未知设备', mac: 'Mac',
+  headset: 'PICO 头显', windows: 'Windows', linux: 'Linux', localDevice: '本机',
+  errPair: '配对失败，请确认两台设备在同一网络且已打开 GazeDrop。',
+  errSession: '配对已失效，请重新核对设备。', errSend: '文件未送达。请检查对方设备的连接后重试。',
+  errReceipt: '收到的回执与这次传输不符，请在对方设备上检查后再试。',
+  errDecision: '无法确认保存结果，请刷新收件箱。', errDisconnect: '未能解除配对，请重试。',
+  noCode: '缺少配对码，请拒绝此请求并重新配对。', language: 'Switch to English',
 }
 
-export const COPY: Record<Locale, CopyBundle> = {
-  'zh-CN': {
-    appTitle: 'GAZEDROP XR · 智子快传',
-    tagline: '不戴 PICO Space Pro 的是面壁者，戴上 Space Pro 的是三体人',
-    statusOnline: '已连 gazedropd :9499',
-    statusConnecting: '探测 :9499 中…',
-    statusOffline: '未检测到本地 gazedropd',
-    rescan: '刷新节点',
-    radarTitle: 'KIROSHI 局域网光学雷达',
-    radarSubtitle: '悬停 1.0 秒对视锁定，或拖拽文件直接投射至锁定节点',
-    radarEmptyTitle: '等待局域网节点上线',
-    radarEmptyHint: '请在本地 Mac 启动 gazedropd（默认 :9499），局域网中的 Mac 与 Space Pro 头显将自动出现。',
-    selfLabel: '本机',
-    lockedBadge: '已对视锁定',
-    lookToLock: '对视锁定 (X25519)',
-    unlock: '解除锁定',
-    sigilCaption: '双向 X25519 零信任四符文核验',
-    deckTitle: 'SOPHON 意念投射舱',
-    tabCapsule: 'Agent 上下文胶囊',
-    tabFile: '文件 / 剪贴板',
-    tabScan: '歧路司光学扫描',
-    packWorkspace: '采集本机实时上下文',
-    packing: '采集中…',
-    summaryLabel: '上下文摘要',
-    summaryPlaceholder: '自动采集或手动填写当前工作区进展…',
-    promptLabel: '任务交接指令 (Prompt)',
-    promptPlaceholder: '例如：请接手审查 diff 并运行回归测试',
-    targetAgentLabel: '目标 Agent',
-    beamCapsule: '投射三体上下文胶囊',
-    pickFileHint: '点击选择本地文件，或直接将文件拖入此区域 / 拖到雷达节点上',
-    beamFile: '投射已选文件',
-    clipboardLabel: '剪贴板文本闪传',
-    clipboardPlaceholder: '粘贴要直传的代码片段、命令或笔记…',
-    beamClipboard: '闪传剪贴板内容',
-    requireConsent: '接收端弹出确认门后再保存',
-    scanTitle: 'KIROSHI 万物背景光学扫描',
-    scanPickImage: '选择图片 / 截屏进行光学扫描',
-    scanHintPlaceholder: '扫描焦点提示（选填，如硬件型号 / 报错信息）',
-    scanning: '正在解析 Kiroshi 背景档案…',
-    beamDossier: '投送扫描档案至锁定节点',
-    recentReceipts: '实时 SHA-256 传输回执',
-    noReceipts: '暂无传输记录，锁定节点后发起投射将实时显示于此。',
-    consentBadge: 'TRISOLARAN TELEPATHY · +40dp Z 悬浮确认门',
-    consentTitleCapsule: '收到三体 Agent 上下文交接',
-    consentTitleFile: '收到局域网文件投射',
-    consentFrom: '发送方',
-    consentSigil: '对视符文',
-    consentSave: '保存文件 / 上下文',
-    consentDispatch: '派发给我的 Agent',
-    consentReject: '拒绝',
-    lockFirst: '请先对视锁定一个目标节点再发起投射。',
-    dropOntoPeerHint: '支持直接拖入文件至锁定节点触发高速投射',
-    clipboardSentLabel: '剪贴板文本已闪传至',
-    errLockFailed: '对视握手失败，请确认目标节点在线且已运行 gazedropd。',
-    errPackFailed: '采集本机工作区上下文失败，请确认本地 gazedropd (:9499) 在线。',
-    errBeamCapsuleFailed: '三体上下文胶囊投射失败，请检查对视锁定状态。',
-    errBeamFileFailed: '文件投射失败，请检查网络连接后重试。',
-    errBeamClipboardFailed: '剪贴板闪传失败，请检查连接后重试。',
-    errScanFailed: 'Kiroshi 光学扫描失败，请确认本地服务在线后重试。',
-    errBeamDossierFailed: '扫描档案投送失败，请检查对视锁定状态。',
-  },
+type Messages = { [K in keyof typeof zh]: string }
+export const COPY: Record<Locale, Messages> = {
+  'zh-CN': zh,
   en: {
-    appTitle: 'GAZEDROP XR · SOPHON LINK',
-    tagline: "Without PICO Space Pro you're a Wallfacer; with Space Pro you're Trisolaran",
-    statusOnline: 'gazedropd :9499 Online',
-    statusConnecting: 'Probing :9499…',
-    statusOffline: 'gazedropd Offline',
-    rescan: 'Rescan',
-    radarTitle: 'KIROSHI LAN OPTICS RADAR',
-    radarSubtitle: 'Hover 1.0s to Gaze-Lock or drop any file onto a locked peer',
-    radarEmptyTitle: 'Waiting for LAN Peers',
-    radarEmptyHint: 'Start gazedropd (:9499) on your workstation to surface nearby Macs and Space Pro headsets.',
-    selfLabel: 'THIS HOST',
-    lockedBadge: 'GAZE-LOCKED',
-    lookToLock: 'Gaze-Lock (X25519)',
-    unlock: 'Unlock',
-    sigilCaption: 'Mutual X25519 Zero-Trust 4-Symbol Sigil',
-    deckTitle: 'SOPHON BEAM DECK',
-    tabCapsule: 'Agent Capsule',
-    tabFile: 'File / Clipboard',
-    tabScan: 'Kiroshi Scan',
-    packWorkspace: 'Pack Live Workspace',
-    packing: 'Packing…',
-    summaryLabel: 'Context Summary',
-    summaryPlaceholder: 'Pack live repo context or describe current changes…',
-    promptLabel: 'Handoff Prompt Intent',
-    promptPlaceholder: 'e.g. Review this diff and verify edge-case tests',
-    targetAgentLabel: 'Target Agent',
-    beamCapsule: 'Beam Agent Context Capsule',
-    pickFileHint: 'Choose a local file or drag & drop directly onto a locked radar peer',
-    beamFile: 'Beam Selected File',
-    clipboardLabel: 'Clipboard Quick Beam',
-    clipboardPlaceholder: 'Paste snippet, command, or note to beam…',
-    beamClipboard: 'Beam Clipboard Text',
-    requireConsent: 'Require receiver Consent Gate before saving',
-    scanTitle: 'KIROSHI OPTICAL OBJECT SCANNER',
-    scanPickImage: 'Select Image / Screenshot to Scan',
-    scanHintPlaceholder: 'Optional focus hint (model, QR, or error text)',
-    scanning: 'Analyzing Kiroshi background dossier…',
-    beamDossier: 'Beam Dossier to Locked Peer',
-    recentReceipts: 'Live SHA-256 Receipts',
-    noReceipts: 'Completed files and capsules appear here with verified SHA-256 hashes.',
-    consentBadge: 'TRISOLARAN TELEPATHY · +40dp Z CONSENT GATE',
-    consentTitleCapsule: 'Incoming Agent Context Capsule',
-    consentTitleFile: 'Incoming LAN File Beam',
-    consentFrom: 'Sender',
-    consentSigil: 'Verified Sigil',
-    consentSave: 'Save File / Context',
-    consentDispatch: 'Dispatch to My Agent',
-    consentReject: 'Reject',
-    lockFirst: 'Lock a target peer before beaming.',
-    dropOntoPeerHint: 'Drag & drop any file straight onto a locked peer node',
-    clipboardSentLabel: 'Clipboard beamed to',
-    errLockFailed: 'Gaze-Lock handshake failed. Verify peer reachability and try again.',
-    errPackFailed: 'Workspace pack failed. Ensure local gazedropd (:9499) is running.',
-    errBeamCapsuleFailed: 'Failed to beam Agent Context Capsule. Check lock status.',
-    errBeamFileFailed: 'File beam failed. Verify LAN connection and retry.',
-    errBeamClipboardFailed: 'Clipboard beam failed. Verify connection and retry.',
-    errScanFailed: 'Kiroshi optical scan failed. Verify daemon availability and retry.',
-    errBeamDossierFailed: 'Failed to beam scan dossier. Check active Gaze-Lock.',
+    send: 'Send', inbox: 'Inbox', activity: 'Transfers', navigation: 'File sharing',
+    nearby: 'Nearby devices', nearbyHint: 'Open GazeDrop on another device on the same network, then choose where to send.',
+    refresh: 'Refresh', refreshing: 'Refreshing…', noPeers: 'No devices nearby',
+    online: 'Connected', offline: 'Local service offline', connecting: 'Connecting…',
+    offlineHint: 'Start gazedropd on this Mac, then reconnect.', reconnect: 'Reconnect',
+    pair: 'Pair', pairing: 'Pairing…', back: 'Other devices', to: 'Send to',
+    compare: 'Compare pairing codes', compareHint: 'Check that the four symbols below match the receiving device.',
+    confirmed: 'The codes match', cancel: 'Cancel', disconnect: 'Unpair',
+    choose: 'Choose a file', change: 'Change file', anotherFile: 'Send another file', dropHint: 'Or choose a file from this Mac.',
+    steps: 'File transfer progress', stepPair: 'Pair', stepFile: 'Choose file', stepDeliver: 'Deliver', stepReceive: 'Accept', stepDone: 'Complete', stepStopped: 'Incomplete',
+    dropTitle: 'Drop a file here', oneFile: 'Choose one file per transfer.', selectHint: 'The recipient confirms before the file is saved.', sendFile: 'Send file',
+    sending: 'Sending…', preparing: 'Preparing file…', sent: 'File delivered', acceptedByPeer: 'Accepted by recipient',
+    pending: 'Waiting for the recipient', received: 'Received', saved: 'Saved', rejected: 'Declined', failed: 'Transfer failed',
+    unverified: 'No verified receipt', verified: 'SHA-256 verified', transfer: 'Transferring', unknown: 'Status unconfirmed',
+    incomingPair: 'Pairing code for the sender', inboxHint: 'Check the sender and the pairing code before saving.',
+    noInbox: 'Nothing to receive', noInboxHint: 'Files appear here when another device sends them to this Mac.',
+    noActivity: 'No transfers yet', noActivityHint: 'Sent and received files appear here.',
+    from: 'From', code: 'Pairing code', save: 'Confirm and save', reject: 'Decline', saving: 'Working…',
+    file: 'File', contextFile: 'Context file', device: 'Device', none: 'Unknown device', mac: 'Mac',
+    headset: 'PICO headset', windows: 'Windows', linux: 'Linux', localDevice: 'This Mac',
+    errPair: 'Pairing failed. Check that both devices are on the same network and running GazeDrop.',
+    errSession: 'The pairing expired. Select the device and check the code again.',
+    errSend: 'File not delivered. Check the other device’s connection and try again.',
+    errReceipt: 'The receipt did not match this transfer. Check the receiving device before retrying.',
+    errDecision: 'Could not confirm the result. Refresh the inbox to check its status.',
+    errDisconnect: 'Could not unpair. Please try again.',
+    noCode: 'Missing pairing code. Decline this request and pair again.', language: '切换为中文',
   },
 }
+
+const preferenceKey = 'gazedrop.locale'
 
 export function detectDefaultLocale(): Locale {
-  if (typeof navigator === 'undefined') return 'zh-CN'
-  const lang = (navigator.language || '').toLowerCase()
-  return lang.startsWith('en') ? 'en' : 'zh-CN'
+  try {
+    return localStorage.getItem(preferenceKey) === 'en' ? 'en' : 'zh-CN'
+  } catch {
+    return 'zh-CN'
+  }
 }
+
+export function saveLocale(locale: Locale) {
+  try {
+    localStorage.setItem(preferenceKey, locale)
+  } catch {
+    // Language switching also works when browser storage is unavailable.
+  }
+}
+
+export type CopyKey = keyof Messages

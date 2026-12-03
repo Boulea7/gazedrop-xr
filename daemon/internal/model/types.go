@@ -96,6 +96,12 @@ type GazeSession struct {
 	SessionToken     string   `json:"-"`
 }
 
+// MatchesDestination binds an outbound transfer to the exact endpoint used during pairing.
+func (s GazeSession) MatchesDestination(peerID, targetURL string) bool {
+	return s.Status == "locked" && s.TargetURL != "" && s.TargetURL == targetURL &&
+		(peerID == "" || s.PeerID == peerID)
+}
+
 // CapsuleSender identifies who beamed a Trisolaran Agent Context Capsule.
 type CapsuleSender struct {
 	PeerID      string `json:"peer_id"`

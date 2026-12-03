@@ -156,10 +156,16 @@ func TestMCPStdioAllFiveToolsRoundTrip(t *testing.T) {
 	var parsedInbox struct {
 		Items []model.InboxItem `json:"items"`
 	}
-	if err := json.Unmarshal([]byte(inboxText), &parsedInbox); err != nil || len(parsedInbox.Items) != 1 {
-		t.Fatalf("expected 1 pending inbox item on B, got %q err=%v", inboxText, err)
+	if err := json.Unmarshal([]byte(inboxText), &parsedInbox); err != nil || len(parsedInbox.Items) != 2 {
+		t.Fatalf("expected both a file and context in the approval inbox (count=%d, err=%v)", len(parsedInbox.Items), err)
 	}
 
+	var contextItemID string
+	for _, item := range parsedInbox.Items {
+		if item.Kind == "capsule" {
+			contextItemID = item.ID
+		}
+	}
 	approveReq, _ := json.Marshal(map[string]any{
 		"jsonrpc": "2.0",
 		"id":      7,
@@ -167,7 +173,7 @@ func TestMCPStdioAllFiveToolsRoundTrip(t *testing.T) {
 		"params": map[string]any{
 			"name": "gazedrop_approve_dispatch",
 			"arguments": map[string]any{
-				"item_id":      parsedInbox.Items[0].ID,
+				"item_id":      contextItemID,
 				"action":       "dispatch",
 				"target_agent": "codex",
 			},

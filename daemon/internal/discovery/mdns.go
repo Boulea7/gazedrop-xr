@@ -413,13 +413,7 @@ func (r *Registry) ReapExpired(now time.Time) []model.IdentityCard {
 
 // EncodeTXT builds compact RFC 6763 mDNS TXT key=value pairs from an IdentityCard.
 func EncodeTXT(card model.IdentityCard) []string {
-	agentNames := make([]string, 0, len(card.ActiveAgents))
-	for _, a := range card.ActiveAgents {
-		if a.Name != "" {
-			agentNames = append(agentNames, a.Name)
-		}
-	}
-	txt := []string{
+	return []string{
 		"v=" + model.ProtocolVersion,
 		"id=" + card.PeerID,
 		"name=" + truncateRunes(card.DisplayName, 48),
@@ -427,10 +421,7 @@ func EncodeTXT(card model.IdentityCard) []string {
 		"color=" + card.AvatarColor,
 		"caps=" + strings.Join(card.Capabilities, ","),
 	}
-	if len(agentNames) > 0 {
-		txt = append(txt, "agents="+strings.Join(agentNames, ","))
-	}
-	return txt
+
 }
 
 // DecodeTXT parses RFC 6763 key=value TXT records into a map.

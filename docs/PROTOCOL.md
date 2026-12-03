@@ -24,7 +24,7 @@ GazeDrop XR separates network traffic into two strictly enforced trust planes:
    - The PICO Space Pro headset connects to a companion Mac/Linux/Windows `gazedropd` via `127.0.0.1:9499` (e.g., over USB or wireless `adb reverse tcp:9499 tcp:9499`) and MAY host an optional direct LAN receiver on `:9498` so it never collides with `adb reverse tcp:9499`.
 2. **Local Control Plane (`127.0.0.1:9499` / `[::1]:9499`)**:
    - Governs sensitive host actions: peer topology & WebSocket telemetry (`GET /ws`, `GET /api/v1/peers`), initiating/revoking sessions, outbound file/clipboard/capsule beaming, workspace packing, **Inbox Consent Gate inspection & approval/rejection**, and **Kiroshi Optical Scan analysis**.
-   - Every local-control endpoint MUST reject non-loopback callers with `403 Forbidden` unless a valid `ControlToken` (`--control-token` / `GAZEDROP_CONTROL_TOKEN`) is presented via `X-GazeDrop-Control-Token` or `Authorization: Bearer <control_token>` and verified in constant time.
+   - Every local-control endpoint requires a loopback connection and loopback Host. The daemon returns `403 Forbidden` to remote callers, including holders of the former control token. An SSH local forward can carry owner traffic to loopback.
    - A P2P X25519 `session_token` MUST NEVER grant access to local-control endpoints.
 
 ```mermaid
@@ -59,7 +59,7 @@ sequenceDiagram
 
 ### CORS & Cleartext Transport Guardrails
 
-- **Daemon CORS allowlist**: `gazedropd` MUST only reflect `Access-Control-Allow-Origin` for origins matching `null`, `http://localhost*`, `https://localhost*`, `http://127.0.0.1*`, `https://127.0.0.1*`, or `capacitor://*`.
+- **Daemon CORS allowlist**: `gazedropd` MUST only reflect `Access-Control-Allow-Origin` for HTTP, HTTPS or Capacitor origins with an exact loopback host. It rejects other browser origins before handling the request.
 - **Client LAN Host Guard**: Mobile/XR clients (e.g., `LanHostGuard` on PICO OS 6) MUST restrict cleartext `http://` and `ws://` requests to loopback (`127.0.0.1`, `::1`, `localhost`), `.local` mDNS names, RFC 1918 private IPv4 (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), link-local IPv6 (`fe80::/10`), and ULA IPv6 (`fc00::/7`), rejecting public IPs and suffix-spoofed hostnames (such as `192.0.2.10.attacker.example` or `127.0.0.1.nip.io`).
 
 ---
@@ -93,12 +93,12 @@ TXT entries MUST use `key=value` UTF-8 strings. Decoders MUST normalize keys to 
 | `kind` | YES | `pico-space-pro` \| `mac` \| `linux` \| `windows` | `mac` | Device form factor |
 | `color` | YES | `#RRGGBB` | `#00F0FF` | Radar halo accent color (`#FFB800` headset, `#00F0FF` Mac, `#38F8A6` Linux, `#7C6CFF` fallback) |
 | `caps` | YES | Comma-separated tokens | `file_beam,context_capsule,agent_dispatch` | Supported protocol capabilities |
-| `agents` | NO | Comma-separated agent slugs | `antigravity,claude-code,codex` | Live local AI agent slugs (omitted if none active) |
+| `agents` | Legacy | Comma-separated agent slugs | — | Accepted from older advertisements. Current senders omit local agent activity. |
 
 ### 2.3 Address Filtering, Hydration & Unicast Fallback
 
 - **Interface Hygiene**: Nodes SHOULD prioritize primary physical LAN interfaces (`en0`, `en1`, `eth0`, `wlan0`, `wl*`) with RFC 1918 addresses, and MUST filter out loopback, link-local, RFC 2544 TUN fake-IP space (`198.18.0.0/15`), `/31` point-to-point links, and virtual/tunnel interfaces (`utun*`, `awdl*`, `llw*`, `bridge*`, `vmenet*`, `feth*`, `docker*`, `tailscale*`, `ap*`, `anpi*`, `gif*`, `stf*`, `lo*`, `vmnet*`, `vnic*`).
-- **HTTP Hydration**: Upon discovering a peer via mDNS with at least one IPv4 address, the registry asynchronously fetches `GET http://<ip>:<port>/api/v1/self` (timeout `2.5s`, body cap `128 KiB`) to hydrate rich `active_agents` metadata (`repo_name`, `branch`) while preserving the reachable source IP first.
+- **HTTP Hydration**: Upon discovering a peer via mDNS with at least one IPv4 address, the registry asynchronously fetches `GET http://<ip>:<port>/api/v1/self` (timeout `2.5s`, body cap `128 KiB`) to resolve device identity and capabilities. LAN responses omit local agent activity, repository names and branches.
 - **Unicast Fallback**: On Wi-Fi networks with AP isolation or multicast filtering, peers MAY register directly via `POST /api/v1/peers/announce` with their `IdentityCard` JSON (if `addresses` is empty, the receiver infers the non-loopback remote IP from TCP `RemoteAddr`).
 
 ### 2.4 `IdentityCard` & `ActiveAgent` Schema (Privacy-Safe Presence)
@@ -223,7 +223,7 @@ confirm_proof     = lowercase_hex(HMAC-SHA256(key = shared, msg = "gazedrop-v1:c
 - **Never Serialize `session_token`**: `GazeSession` objects returned by `/api/v1/peers`, `/api/v1/gaze/sessions`, `/api/v1/gaze/lock`, or `/ws` MUST omit `session_token` (`json:"-"` in Go) so session tokens never leak over telemetry feeds or logs.
 - **Exact Boundary Expiry**: Sessions are valid ONLY while `now < expires_at`. At `now >= expires_at`, `VerifyToken`, `Get`, `HandleConfirm`, and `List` MUST prune and reject the session.
 - **Immediate Revocation**: `DELETE /api/v1/gaze/sessions/{id}` MUST immediately delete the session record, emit `gaze_lock.closed` (`status: "closed"`), and reject any subsequent use of its `session_token`.
-- **Authenticated P2P Requests**: On `POST /api/v1/transfers/*` and `POST /api/v1/capsules/receive`, peers attach `X-GazeDrop-Session: <session_id>` (or JSON `session_id`) together with `Authorization: Bearer <session_token>` (or `X-GazeDrop-Token: <session_token>`). Whenever a non-empty `session_id` is supplied, the receiver MUST verify `(session_id, token)` in constant time against an active non-expired session and MUST return `401 Unauthorized` if the token is missing, mismatched, expired, or revoked.
+- **Authenticated P2P Requests**: On `POST /api/v1/transfers/*` and `POST /api/v1/capsules/receive`, peers attach `X-GazeDrop-Session: <session_id>` (or JSON `session_id`) together with `Authorization: Bearer <session_token>` (or `X-GazeDrop-Token: <session_token>`). Every peer transfer requires a confirmed session. The receiver MUST verify `(session_id, token)` in constant time against an active non-expired session and MUST return `401 Unauthorized` if the session or token is missing, mismatched, expired, pending or revoked. Only an owner on loopback can import a legacy context capsule without a session.
 
 ---
 
@@ -235,29 +235,32 @@ Accepts either raw streaming bytes (`Content-Type: application/octet-stream` or 
 
 | Header | Required | Description |
 | :--- | :---: | :--- |
-| `X-GazeDrop-Session` | Optional* | Active Gaze-Lock `session_id` (*if present, `Authorization` MUST be valid) |
-| `Authorization` | Optional* | `Bearer <session_token>` (alternative: `X-GazeDrop-Token`) |
+| `X-GazeDrop-Session` | Yes | Confirmed pairing ID |
+| `Authorization` | Yes | `Bearer <session_token>` (alternative: `X-GazeDrop-Token`) |
 | `X-GazeDrop-Transfer-ID` | Optional | Client-supplied transfer ID (server generates `tr-<16hex>` if omitted) |
-| `X-GazeDrop-Sender-ID` | Optional | Sender `peer_id` (falls back to verified session `peer_id`) |
-| `X-GazeDrop-Sender-Name` | Optional | Sender display name (falls back to verified session `peer_name` or `"LAN Peer"`) |
-| `X-GazeDrop-Filename` | Optional | Original filename (sanitized before staging/saving) |
+| `X-GazeDrop-Sender-ID` | Optional | Legacy sender hint. Identity comes from the paired session. |
+| `X-GazeDrop-Sender-Name` | Optional | Legacy display hint. The receiver shows the name from the paired session. |
+| `X-GazeDrop-Filename` | Optional | ASCII fallback filename, sanitized before saving |
+| `X-GazeDrop-Filename-UTF8` | Optional | Percent-encoded UTF-8 filename. Takes precedence over the ASCII fallback. Literal plus signs remain plus signs. |
 | `X-GazeDrop-Mime` | Optional | MIME type (auto-detected from extension/kind if omitted) |
 | `X-GazeDrop-Size` | Optional | Expected byte length (falls back to `Content-Length`) |
 | `X-GazeDrop-SHA256` | Recommended | Lowercase hex SHA-256 checksum verified on stream completion |
 | `X-GazeDrop-Kind` | Optional | `file` (default) \| `clipboard` \| `image` |
-| `X-GazeDrop-Require-Consent` | Optional | `"true"` forces receiver Consent Gate staging (`pending_approval`) |
+| `X-GazeDrop-Require-Consent` | Optional | Sent as `true` for compatibility. The receiver always waits for local approval. |
 
 ### 4.2 Resumable Chunked Upload
 
 1. `POST /api/v1/transfers/init`: JSON `{ transfer_id?, session_id?, sender_id?, sender_name?, filename, mime_type?, kind?, total_bytes, sha256?, require_consent? }` -> `201 Created` `{ transfer, chunk_size }` (default `chunk_size = 262144` bytes).
 2. `PUT /api/v1/transfers/{id}/chunk?offset=<N>`: Raw chunk body (`offset >= 0`, max `16 MiB` per chunk request, total `<= MaxBytes` default `2 GiB`) -> `200 OK` updated `TransferRecord` + `transfer.progress` WS event.
-3. `POST /api/v1/transfers/{id}/complete`: Optional JSON `{ sha256? }` -> computes streaming SHA-256 over the staged `.part` file, verifies integrity, and finalizes to `~/Downloads/GazeDrop/` (or stages `pending_approval` if consent is required).
+3. `POST /api/v1/transfers/{id}/complete`: Optional JSON `{ sha256? }` -> checks coverage and SHA-256 and stages the file with `pending_approval`. Chunk and completion requests must use the original pairing. A missing range can be retried before completion.
 
 ### 4.3 Integrity, Filename Sanitization & Filesystem Safety
 
+- Receipts carry the calculated SHA-256 and the byte count. The receiver sets `sha256_verified` only after comparing a supplied digest. The sender checks the digest, flag, byte counts and delivery status before showing a verified receipt.
+- The sender queries `GET /api/v1/transfers/{id}/receipt` with the original pairing and the transfer ID from the initial receiver response. The response includes the decision (`pending_approval`, `completed`, or `rejected`) and omits private paths. In the companion UI, polling the local `GET /api/v1/transfers/{id}` route refreshes that decision. An offline or older receiver leaves the last confirmed delivery state in place.
 - **SHA-256 Integrity**: If an expected SHA-256 is provided and does not match the received bytes, the receiver MUST delete the staged `.part` file, emit `transfer.failed`, and return `422 Unprocessable Entity`.
 - **Path Traversal Prevention (`SanitizeFilename`)**: Implementations MUST normalize `\` to `/`, take `filepath.Base`, strip control characters (`< 0x20`, `0x7F`), `/`, `\`, `:`, truncate to `180` bytes, strip leading `.` characters, and fall back to a safe timestamped name (`gazedrop-<unix>.bin`, `clipboard-<unix>.txt`, `screenshot-<unix>.png`) if empty, `.`, or `..`.
-- **Atomic Staging & Collision Protection**: Incoming bytes MUST stage in `~/.gazedrop/staging/<id>-<safeName>.part` (`0o600` in `0o700` dir) before moving to `~/Downloads/GazeDrop/`. Existing files MUST NOT be overwritten; collisions append ` (1)`, ` (2)`, etc. before the file extension.
+- **Atomic Staging & Collision Protection**: Incoming bytes MUST stage in a uniquely named private `.part` file in `~/.gazedrop/staging/` (`0o600` in `0o700` dir) before moving to `~/Downloads/GazeDrop/`. Existing files MUST NOT be overwritten; collisions append ` (1)`, ` (2)`, etc. before the file extension.
 
 ---
 
@@ -344,7 +347,7 @@ GazeDrop XR enforces a strict **Zero Silent Execution** security boundary for al
    - Any spoofed `status`, `action`, or `auto_approve` fields in the untrusted request body MUST be ignored.
    - Before explicit receiver approval, the daemon MUST NOT create or write any file under `~/.gazedrop/inbox/` and MUST NOT invoke any local Agent CLI—even when started with `--dispatch-exec`.
 2. **Local Control Plane Isolation**:
-   - Only local-control callers (loopback `127.0.0.1` / `::1`, or a caller presenting the host's configured `ControlToken`) MAY call `GET /api/v1/inbox`, `POST /api/v1/inbox/{id}/approve`, or `POST /api/v1/inbox/{id}/reject`.
+   - Only local-control callers (loopback `127.0.0.1` / `::1`) MAY call `GET /api/v1/inbox`, `POST /api/v1/inbox/{id}/approve`, or `POST /api/v1/inbox/{id}/reject`.
    - A remote LAN peer—even one holding a valid X25519 Gaze-Lock `session_token`—MUST receive `403 Forbidden` if it attempts to approve, reject, or list the receiver's inbox.
 3. **Single-Decision Terminal State Machine**:
    ```text
@@ -369,7 +372,7 @@ GazeDrop XR enforces a strict **Zero Silent Execution** security boundary for al
 
 ### 7.1 Endpoint Contract & Payload Validation
 
-- **Scope**: Local control ONLY (`requireLocalControl`; non-loopback requests without valid `ControlToken` MUST return `403 Forbidden`).
+- **Scope**: Local control ONLY (`requireLocalControl`; non-loopback requests MUST return `403 Forbidden`).
 - **Limits**: Request body capped at `24 MiB`; decoded image payload capped at `16 MiB` (`16,777,216` bytes).
 - **Request (`KiroshiScanRequest`)**:
   ```json
@@ -436,13 +439,14 @@ GazeDrop XR enforces a strict **Zero Silent Execution** security boundary for al
 | `POST /api/v1/peers/announce` | Public | `200` | Unicast `IdentityCard` registration (`{ ok, added, peer }`) |
 | `POST /api/v1/handshake/init` | Public | `200` | Begin ephemeral X25519 Gaze-Lock -> `HandshakeInitResponse` |
 | `POST /api/v1/handshake/confirm` | HMAC proof | `200` | Confirm shared secret possession -> `HandshakeConfirmResponse` (`status: "locked"`) |
-| `POST /api/v1/transfers/upload` | Optional* Session | `201` | Streaming raw or multipart upload -> `TransferRecord` (`422` on SHA-256 mismatch) |
-| `POST /api/v1/transfers/init` | Optional* Session | `201` | Initialize resumable chunked transfer -> `{ transfer, chunk_size }` |
-| `PUT /api/v1/transfers/{id}/chunk?offset=N` | Optional* Session | `200` | Write chunk at byte offset `N` -> `TransferRecord` |
-| `POST /api/v1/transfers/{id}/complete` | Optional* Session | `200` | Verify SHA-256 & finalize chunked transfer (`422` on mismatch) |
-| `POST /api/v1/capsules/receive` | Optional* Session | `202` | Stage sanitized `.agctx.json` capsule as `pending_approval` -> `InboxItem` |
+| `POST /api/v1/transfers/upload` | Paired session | `201` | Streaming raw or multipart upload -> `TransferRecord` (`422` on SHA-256 mismatch) |
+| `POST /api/v1/transfers/init` | Paired session | `201` | Initialize resumable chunked transfer -> `{ transfer, chunk_size }` |
+| `PUT /api/v1/transfers/{id}/chunk?offset=N` | Paired session | `200` | Write chunk at byte offset `N` -> `TransferRecord` |
+| `POST /api/v1/transfers/{id}/complete` | Paired session | `200` | Verify SHA-256 & finalize chunked transfer (`422` on mismatch) |
+| `GET /api/v1/transfers/{id}/receipt` | Original paired session | `200` | Receiver decision and verified file metadata |
+| `POST /api/v1/capsules/receive` | Paired session* | `202` | Stage sanitized `.agctx.json` capsule as `pending_approval` -> `InboxItem` |
 
-\*Whenever `X-GazeDrop-Session` or JSON `session_id` is non-empty, `Authorization: Bearer <session_token>` (or `X-GazeDrop-Token`) is **REQUIRED** and verified in constant time (`401 Unauthorized` on failure).
+\* A legacy context capsule submitted by the loopback owner still enters the local approval inbox.
 
 ### 8.2 Local Control Plane Endpoints (`requireLocalControl`)
 

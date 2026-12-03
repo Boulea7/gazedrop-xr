@@ -1,20 +1,12 @@
 package dev.gazedrop.xr.state
 
 import android.content.Context
-import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
-import java.io.ByteArrayOutputStream
 import dev.gazedrop.xr.crypto.X25519CyberSigil
-import dev.gazedrop.xr.i18n.GazeDropStrings
 import dev.gazedrop.xr.model.AppLocale
 import dev.gazedrop.xr.model.BeamArcState
-import dev.gazedrop.xr.model.BeamSourceTab
-import dev.gazedrop.xr.model.CapsuleComposerDraft
-import dev.gazedrop.xr.model.CapsuleSender
-import dev.gazedrop.xr.model.ContextCapsule
 import dev.gazedrop.xr.model.DaemonConnectionState
-import dev.gazedrop.xr.model.DeviceKind
 import dev.gazedrop.xr.model.GazeDropUiState
 import dev.gazedrop.xr.model.GazeLockPhase
 import dev.gazedrop.xr.model.GazeSession
@@ -29,16 +21,16 @@ import dev.gazedrop.xr.network.LocalPeerReceiverServer
 import dev.gazedrop.xr.network.NsdPeerDiscovery
 import dev.gazedrop.xr.platform.ActivityBridge
 import dev.gazedrop.xr.platform.LocalMediaProvider
-import dev.gazedrop.xr.spatial.GazeSpatialTrackingController
-import java.io.ByteArrayInputStream
+import java.io.File
+import java.io.IOException
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.time.Instant
-import java.util.Locale
 import java.util.UUID
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -50,16 +42,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.doubleOrNull
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.longOrNull
-import okhttp3.WebSocket
+import kotlinx.coroutines.withContext
 
-/**
- * Pure peer radar layout & deep-link matcher (JVM unit-testable!).
- */
 object RadarLayoutEngine {
     fun buildPlacements(
         peers: List<IdentityCard>,
@@ -134,1404 +118,350 @@ object RadarLayoutEngine {
     }
 }
 
-/**
- * Central state & real-protocol orchestrator for GazeDrop XR on PICO Space Pro.
- */
-class GazeDropController private constructor(
-    context: Context,
-) {
+class GazeDropController private constructor(context: Context) {
     private val appContext = context.applicationContext
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-
     private val api = GazeDropApiClient()
-    private val mediaProvider = LocalMediaProvider(appContext)
-    private val spatialTracking = GazeSpatialTrackingController()
-
+    private val media = LocalMediaProvider(appContext)
     private val _state = MutableStateFlow(
         GazeDropUiState(
-            locale = defaultAppLocale(),
-            selfCard = buildSelfIdentityCard(port = 9498),
+            locale = if (prefs.getString("locale", null) == AppLocale.EN.code) AppLocale.EN else AppLocale.ZH_CN,
+            selfCard = buildSelfIdentityCard(9498),
+            savedTunnelPeerId = prefs.getString("tunnel_peer_id", null),
         ),
     )
     val state: StateFlow<GazeDropUiState> = _state.asStateFlow()
-
-    private var companionSelfPeer: IdentityCard? = null
-    private var companionRemotePeers: List<IdentityCard> = emptyList()
-    private var nsdPeers: List<IdentityCard> = emptyList()
-    private var handoffAdHocPeers: MutableMap<String, IdentityCard> = LinkedHashMap()
-    private var companionInbox: List<InboxItem> = emptyList()
-    private var localHeadsetInbox: MutableList<InboxItem> = ArrayList()
-    private var companionTransfers: List<TransferRecord> = emptyList()
-    private var localTransfers: MutableList<TransferRecord> = ArrayList()
-
-    private var ws: WebSocket? = null
-    private var wsReconnectJob: Job? = null
-    private var dwellJob: Job? = null
-    private var pollJob: Job? = null
+    private var nearby = emptyList<IdentityCard>()
+    private var companionPeers = emptyList<IdentityCard>()
+    private var savedTunnel = localTunnelPeer(prefs.getString("tunnel_peer_id", null), "127.0.0.1",
+        prefs.getInt("tunnel_port", 0), prefs.getString("tunnel_name", null))?.copy(source = "saved_tunnel")
+    private var invitedPeer: IdentityCard? = null
+    private var discoveryJob: Job? = null
+    private var pairingJob: Job? = null
+    private var selecting = false
     private var started = false
 
-    private val receiverServer = LocalPeerReceiverServer(
+    private val receiver = LocalPeerReceiverServer(
         context = appContext,
-        selfProvider = { _state.value.selfCard },
-        onSessionEstablished = { inboundSession ->
+        selfProvider = { state.value.selfCard },
+        onSessionEstablished = { session ->
             scope.launch {
-                val updatedSessions = _state.value.sessions.toMutableMap()
-                updatedSessions[inboundSession.peerId] = inboundSession
+                // Inbound tokens belong to the receiver and cannot authorize an outbound send.
                 _state.update {
-                    it.copy(
-                        sessions = updatedSessions,
-                        lockPhase = GazeLockPhase.LOCKED,
-                        lockError = null,
-                    )
+                    it.copy(incomingSessions = listOf(session) + it.incomingSessions.filterNot { prior ->
+                        prior.peerId == session.peerId || !prior.isCurrent()
+                    })
                 }
-                rebuildPeers()
             }
         },
         onIncomingConsentItem = { item ->
             scope.launch {
-                localHeadsetInbox.removeAll { it.id == item.id }
-                localHeadsetInbox.add(0, item)
-                mergeInbox()
+                if (item.isLocalHeadsetInbox) {
+                    _state.update { it.copy(inbox = listOf(item) + it.inbox.filterNot { prev -> prev.id == item.id }) }
+                    item.transfer?.let(::recordTransfer)
+                }
             }
         },
     )
-
-    private val nsdDiscovery = NsdPeerDiscovery(
-        context = appContext,
-        onPeersChanged = { peers ->
-            scope.launch {
-                nsdPeers = peers
-                rebuildPeers()
-            }
-        },
-        onScanningChanged = { scanning ->
-            scope.launch {
-                _state.update { it.copy(nsdScanning = scanning) }
-            }
-        },
-    )
+    private val discovery = NsdPeerDiscovery(appContext, onPeersChanged = { devices ->
+        scope.launch { nearby = devices; updatePeers() }
+    }, onScanningChanged = { active -> scope.launch { _state.update { it.copy(nsdScanning = active) } } })
 
     fun startIfNeeded() {
         if (started) return
         started = true
-
-        val boundPort = receiverServer.start(scope, preferredPort = 9498)
-        val updatedSelf = buildSelfIdentityCard(port = boundPort ?: 9498)
-        _state.update {
-            it.copy(
-                selfCard = updatedSelf,
-                localReceiverPort = boundPort,
-            )
-        }
-
-        nsdDiscovery.start(selfCard = updatedSelf, advertisePort = boundPort)
-        refreshLocalMedia()
-        connectCompanionDaemon()
-        startCompanionHeartbeat()
-
+        val port = receiver.start(scope)
+        val identity = buildSelfIdentityCard(port ?: 9498)
+        _state.update { it.copy(selfCard = identity, localReceiverPort = port) }
+        updatePeers()
+        discovery.start(identity, port)
         scope.launch {
-            spatialTracking.snapshot.collect { snap ->
-                _state.update { it.copy(tracking = snap) }
+            while (isActive) {
+                refreshCompanion()
+                delay(8_000)
             }
         }
     }
 
     fun toggleLocale() {
-        _state.update { cur ->
-            cur.copy(locale = if (cur.locale == AppLocale.ZH_CN) AppLocale.EN else AppLocale.ZH_CN)
-        }
-    }
-
-    fun selectBeamTab(tab: BeamSourceTab) {
-        _state.update { it.copy(activeBeamTab = tab) }
-        if (tab == BeamSourceTab.SCREENSHOTS && _state.value.screenshots.isEmpty()) {
-            refreshLocalMedia()
-        } else if (tab == BeamSourceTab.FILE_CLIPBOARD) {
-            refreshClipboard()
-        }
-    }
-
-    fun setRequireReceiverConsentOnFile(enabled: Boolean) {
-        _state.update { it.copy(requireReceiverConsentOnFile = enabled) }
-    }
-
-    fun selectDispatchAgent(agent: String) {
-        _state.update { it.copy(selectedDispatchAgent = agent) }
-    }
-
-    fun dismissBanner() {
-        _state.update { it.copy(bannerMessage = null, bannerIsError = false) }
-    }
-
-    fun updateCapsuleDraft(transform: (CapsuleComposerDraft) -> CapsuleComposerDraft) {
-        _state.update { it.copy(capsuleDraft = transform(it.capsuleDraft)) }
-    }
-
-    fun selectScreenshot(id: String) {
-        _state.update { it.copy(selectedScreenshotId = id) }
-    }
-
-    fun refreshLocalMedia() {
-        scope.launch {
-            val shots = mediaProvider.loadRecentScreenshots(limit = 12)
-            val clip = mediaProvider.readClipboardText()
-            _state.update { cur ->
-                cur.copy(
-                    screenshots = shots,
-                    selectedScreenshotId = cur.selectedScreenshotId?.takeIf { sid -> shots.any { it.id == sid } }
-                        ?: shots.firstOrNull()?.id,
-                    clipboardPreview = clip,
-                )
-            }
-        }
-    }
-
-    fun refreshClipboard() {
-        val clip = mediaProvider.readClipboardText()
-        _state.update { it.copy(clipboardPreview = clip) }
-    }
-
-    fun requestPickLocalFile() {
-        val launched = ActivityBridge.requestFilePick { uri ->
-            val picked = mediaProvider.describePickedUri(uri)
-            if (picked != null) {
-                _state.update {
-                    it.copy(
-                        pickedFile = picked,
-                        activeBeamTab = BeamSourceTab.FILE_CLIPBOARD,
-                    )
-                }
-            }
-        }
-        if (!launched) {
-            postBanner(
-                if (_state.value.locale == AppLocale.ZH_CN) {
-                    "文件选择器尚未就绪，请返回主窗口重试"
-                } else {
-                    "System file picker unavailable in current window"
-                },
-                isError = true,
-            )
-        }
+        val next = if (state.value.locale == AppLocale.ZH_CN) AppLocale.EN else AppLocale.ZH_CN
+        prefs.edit().putString("locale", next.code).apply()
+        _state.update { it.copy(locale = next, bannerMessage = null, bannerIsError = false) }
     }
 
     fun refreshDiscoveryNow() {
-        scope.launch {
-            val url = _state.value.companionUrl
-            api.announceSelf(url, _state.value.selfCard)
-            fetchCompanionSnapshot()
-            refreshLocalMedia()
+        if (!state.value.nsdScanning) discovery.start(state.value.selfCard, state.value.localReceiverPort)
+        refreshCompanion()
+    }
+
+    private fun refreshCompanion() {
+        if (discoveryJob?.isActive == true) return
+        discoveryJob = scope.launch {
+            val url = state.value.companionUrl
+            val snapshot = api.fetchPeersSnapshot(url).getOrNull()
+            val host = snapshot?.self
+            companionPeers = if (host == null) emptyList() else listOf(host.copy(isCompanionHost = true)) + snapshot.peers
+            _state.update { cur ->
+                cur.copy(daemonState = if (host == null) DaemonConnectionState.LAN_ONLY else DaemonConnectionState.CONNECTED,
+                    incomingSessions = cur.incomingSessions.filter { it.isCurrent() })
+            }
+            updatePeers()
+            if (host != null && state.value.localReceiverPort != null) api.announceSelf(url, state.value.selfCard)
         }
+    }
+
+    private fun updatePeers() {
+        val cur = state.value
+        val list = (listOfNotNull(invitedPeer, savedTunnel) + companionPeers + nearby).distinctBy { it.peerId }.filter { it.peerId.isNotBlank() && it.peerId != cur.selfCard.peerId }
+        val id = cur.selectedPeerId?.takeIf { selected -> list.any { it.peerId == selected } } ?: list.firstOrNull()?.peerId
+        val sessions = cur.sessions.filter { (peer, session) -> list.any { it.peerId == peer } && session.isCurrent() }
+        val placements = RadarLayoutEngine.buildPlacements(list, sessions, id)
+        _state.update { it.copy(peers = placements, selectedPeerId = id, sessions = sessions,
+            confirmedSessionId = it.confirmedSessionId?.takeIf { code -> sessions[id]?.sessionId == code }) }
+        val query = state.value.deepLinkPendingPeer ?: return
+        val match = RadarLayoutEngine.matchDeepLinkPeer(list, query, query, query) ?: return
+        _state.update { it.copy(deepLinkPendingPeer = null) }
+        selectPeer(match.peerId)
     }
 
     fun selectPeer(peerId: String) {
-        val locked = _state.value.sessions[peerId]?.status == "locked"
-        _state.update {
-            it.copy(
-                selectedPeerId = peerId,
-                lockPhase = if (locked) GazeLockPhase.LOCKED else GazeLockPhase.IDLE,
-                lockError = null,
-            )
-        }
-        rebuildPeers()
+        if (state.value.selectedPeerId == peerId || state.value.beamArc.active) return
+        pairingJob?.cancel()
+        _state.update { cur -> cur.copy(selectedPeerId = peerId, confirmedSessionId = null,
+            lockPhase = GazeLockPhase.IDLE, bannerMessage = null, bannerIsError = false,
+            peers = cur.peers.map { it.copy(isSelected = it.peer.peerId == peerId) }) }
     }
 
-    /**
-     * Kiroshi 1.0s Gaze-Dwell Lock ("对视一下，意念互通"):
-     * Progresses smoothly from 0f -> 1f over 1000ms, then runs authentic X25519 ECDH handshake.
-     */
-    fun startGazeDwell(peerId: String, dwellMs: Long = 1000L) {
-        if (_state.value.sessions[peerId]?.status == "locked") {
-            selectPeer(peerId)
-            return
-        }
-        if (_state.value.dwellingPeerId == peerId && dwellJob?.isActive == true) return
-        dwellJob?.cancel()
-        _state.update {
-            it.copy(
-                selectedPeerId = peerId,
-                dwellingPeerId = peerId,
-                dwellProgress = 0f,
-                lockPhase = GazeLockPhase.DWELLING,
-                lockError = null,
-            )
-        }
-        rebuildPeers()
-        dwellJob = scope.launch {
-            val startedMs = System.currentTimeMillis()
-            while (isActive) {
-                val elapsed = System.currentTimeMillis() - startedMs
-                val p = (elapsed.toFloat() / dwellMs.coerceAtLeast(100L)).coerceIn(0f, 1f)
-                _state.update { it.copy(dwellProgress = p) }
-                if (p >= 1f) break
-                delay(24L)
-            }
-            lockPeerNow(peerId)
-        }
-    }
-
-    fun cancelGazeDwell() {
-        dwellJob?.cancel()
-        dwellJob = null
-        val selectedLocked = _state.value.selectedPeer?.isLocked == true
-        _state.update {
-            it.copy(
-                dwellingPeerId = null,
-                dwellProgress = if (selectedLocked) 1f else 0f,
-                lockPhase = if (selectedLocked) GazeLockPhase.LOCKED else GazeLockPhase.IDLE,
-            )
-        }
-    }
-
-    /**
-     * Executes authentic X25519 ECDH handshake -> 4-symbol Cyber-Sigil mutual verification!
-     */
-    fun lockPeerNow(peerId: String? = null) {
-        val targetPlacement = if (peerId != null) {
-            _state.value.peers.firstOrNull { it.peer.peerId == peerId }
-        } else {
-            _state.value.selectedPeer
-        } ?: return
-
-        dwellJob?.cancel()
-        dwellJob = null
-        val targetPeer = targetPlacement.peer
-        _state.update {
-            it.copy(
-                selectedPeerId = targetPeer.peerId,
-                dwellingPeerId = null,
-                dwellProgress = 1f,
-                lockPhase = GazeLockPhase.HANDSHAKING,
-                lockError = null,
-            )
-        }
-        rebuildPeers()
-
-        scope.launch {
-            val targetBaseUrl = targetPeer.primaryTargetUrl(_state.value.companionUrl)
-            // First try direct X25519 ECDH handshake (works directly against 127.0.0.1:9499 & LAN peers!)
-            val directResult = api.performDirectX25519Handshake(
-                targetBaseUrl = targetBaseUrl,
-                selfCard = _state.value.selfCard,
-            )
-            val finalResult = if (directResult.isSuccess || targetPeer.isCompanionHost) {
-                directResult
+    fun lockPeerNow(peerId: String) {
+        if (pairingJob?.isActive == true) return
+        val peer = state.value.peers.firstOrNull { it.peer.peerId == peerId }?.peer ?: return
+        val url = peer.primaryTargetUrl(state.value.companionUrl)
+        _state.update { it.copy(lockPhase = GazeLockPhase.HANDSHAKING, confirmedSessionId = null,
+            bannerMessage = null, bannerIsError = false) }
+        pairingJob = scope.launch {
+            val result = api.performDirectX25519Handshake(url, state.value.selfCard, expectedPeerId = peerId)
+            if (!isActive || state.value.selectedPeerId != peerId) return@launch
+            val session = result.getOrNull()
+            if (session == null || session.peerId != peerId || session.sigil.isBlank() ||
+                session.sessionToken.isBlank() || !session.isCurrent()) {
+                _state.update { it.copy(lockPhase = GazeLockPhase.ERROR) }
+                errorMessage("配对失败。请确认对方已打开 GazeDrop，再试一次。", "Pairing failed. Check that the other device has GazeDrop open and try again.")
             } else {
-                // Fallback via companion daemon loopback shortcut if release OS policy blocks raw LAN IP cleartext
-                api.companionLockPeer(
-                    companionUrl = _state.value.companionUrl,
-                    peerId = targetPeer.peerId,
-                    targetUrl = targetBaseUrl,
-                )
-            }
-
-            finalResult.onSuccess { session ->
-                val normalized = session.copy(
-                    peerId = targetPeer.peerId,
-                    peerName = session.peerName.ifBlank { targetPeer.displayName },
-                    peerKind = session.peerKind.ifBlank { targetPeer.deviceKind },
-                    targetUrl = session.targetUrl.ifBlank { targetBaseUrl },
-                    status = "locked",
-                )
-                val updated = _state.value.sessions.toMutableMap()
-                updated[targetPeer.peerId] = normalized
-                _state.update {
-                    it.copy(
-                        sessions = updated,
-                        lockPhase = GazeLockPhase.LOCKED,
-                        lockError = null,
-                        dwellProgress = 1f,
-                    )
-                }
-                rebuildPeers()
-                postBanner(
-                    if (_state.value.locale == AppLocale.ZH_CN) {
-                        "已对视锁定 ${targetPeer.displayName} · 符文 ${normalized.sigil}"
-                    } else {
-                        "Gaze-Locked ${targetPeer.displayName} · Sigil ${normalized.sigil}"
-                    },
-                )
-            }.onFailure { err ->
-                val msg = localizedText(
-                    zh = "X25519 对视握手失败，请确认目标节点在线且已启动 gazedropd",
-                    en = err.message ?: "X25519 handshake failed",
-                )
-                _state.update {
-                    it.copy(
-                        lockPhase = GazeLockPhase.ERROR,
-                        dwellProgress = 0f,
-                        lockError = msg,
-                    )
-                }
-                postBanner(msg, isError = true)
+                _state.update { it.copy(sessions = it.sessions + (peerId to session),
+                    lockPhase = GazeLockPhase.LOCKED) }
+                updatePeers()
             }
         }
+    }
+
+    fun confirmPairing(sessionId: String) {
+        val session = state.value.activeSessionForSelected ?: return
+        if (session.sessionId == sessionId && session.isCurrent())
+            _state.update { it.copy(confirmedSessionId = sessionId) }
+    }
+
+    fun rememberLocalTunnel() {
+        val cur = state.value
+        val peer = cur.selectedPeer?.peer ?: return
+        val session = cur.activeSessionForSelected ?: return
+        if (peer.source != "local_invitation" || session.sessionId != cur.confirmedSessionId ||
+            session.peerId != peer.peerId || !session.isCurrent()) return
+        // Save only the loopback destination. The next launch performs a new verified handshake.
+        savedTunnel = peer.copy(source = "saved_tunnel", displayName = session.peerName)
+        invitedPeer = null
+        prefs.edit().putString("tunnel_peer_id", peer.peerId).putInt("tunnel_port", peer.port)
+            .putString("tunnel_name", session.peerName).apply()
+        _state.update { it.copy(savedTunnelPeerId = peer.peerId) }
+        updatePeers()
+    }
+
+    fun forgetLocalTunnel() {
+        val peer = savedTunnel ?: return
+        if (state.value.selectedPeerId != peer.peerId) return
+        releaseLockForSelected()
+        savedTunnel = null
+        if (invitedPeer?.peerId == peer.peerId) invitedPeer = null
+        prefs.edit().remove("tunnel_peer_id").remove("tunnel_port").remove("tunnel_name").apply()
+        _state.update { it.copy(savedTunnelPeerId = null) }
+        updatePeers()
     }
 
     fun releaseLockForSelected() {
-        val peer = _state.value.selectedPeer?.peer ?: return
-        val session = _state.value.sessions[peer.peerId] ?: return
-        scope.launch {
-            api.releaseSession(session.targetUrl.ifBlank { _state.value.companionUrl }, session.sessionId)
-            val updated = _state.value.sessions.toMutableMap()
-            updated.remove(peer.peerId)
-            _state.update {
-                it.copy(
-                    sessions = updated,
-                    lockPhase = GazeLockPhase.IDLE,
-                    dwellProgress = 0f,
-                    lockError = null,
-                )
-            }
-            rebuildPeers()
-        }
+        val cur = state.value
+        val peer = cur.selectedPeerId ?: return
+        pairingJob?.cancel()
+        _state.update { it.copy(sessions = it.sessions - peer, confirmedSessionId = null,
+            lockPhase = GazeLockPhase.IDLE) }
+        updatePeers()
     }
 
-    /**
-     * Pulls a live, secret-redacted workspace Context Capsule from the connected Mac `gazedropd`.
-     */
-    fun packLiveContextFromMac() {
-        _state.update { it.copy(capsuleDraft = it.capsuleDraft.copy(isPackingFromMac = true)) }
-        scope.launch {
-            val draft = _state.value.capsuleDraft
-            api.packWorkspaceCapsule(
-                companionUrl = _state.value.companionUrl,
-                summary = draft.summary.takeIf { it.isNotBlank() },
-                promptIntent = draft.promptIntent.takeIf { it.isNotBlank() },
-                targetAgent = draft.targetAgent.takeIf { it.isNotBlank() },
-            ).onSuccess { capsule ->
-                _state.update { cur ->
-                    cur.copy(
-                        capsuleDraft = cur.capsuleDraft.copy(
-                            repoName = capsule.repoName,
-                            branch = capsule.branch,
-                            gitDiffStat = capsule.gitDiffStat,
-                            summary = capsule.summary,
-                            keyFilesText = capsule.keyFiles.joinToString(", "),
-                            promptIntent = capsule.promptIntent.ifBlank { cur.capsuleDraft.promptIntent },
-                            targetAgent = capsule.targetAgent.ifBlank { cur.capsuleDraft.targetAgent },
-                            redactions = capsule.redactions,
-                            isPackingFromMac = false,
-                            packedLiveFromMac = true,
-                        ),
-                    )
-                }
-                postBanner(
-                    if (_state.value.locale == AppLocale.ZH_CN) {
-                        "已从 Mac 采集实时工作区 ${capsule.repoName} (${capsule.branch})"
-                    } else {
-                        "Packed live Mac workspace ${capsule.repoName} (${capsule.branch})"
-                    },
-                )
-            }.onFailure { err ->
-                _state.update { it.copy(capsuleDraft = it.capsuleDraft.copy(isPackingFromMac = false)) }
-                postBanner(
-                    localizedText(
-                        zh = "采集 Mac 实时上下文失败，请确认本地 gazedropd (:9499) 已运行",
-                        en = err.message ?: "Workspace context pack failed",
-                    ),
-                    isError = true,
-                )
+    fun requestPickLocalFile() {
+        if (selecting || state.value.beamArc.active) return
+        selecting = ActivityBridge.requestFilePick { uri ->
+            selecting = false
+            if (uri != null) scope.launch {
+                val picked = withContext(Dispatchers.IO) { media.describePickedUri(uri) }
+                if (picked != null) _state.update { it.copy(pickedFile = picked, beamArc = BeamArcState(), bannerMessage = null, bannerIsError = false) }
+                else errorMessage("无法读取所选文件，请重新选择。", "Could not read this file. Choose another file.")
             }
         }
+        if (!selecting) errorMessage("系统文件选择器不可用，请重新打开主窗口。", "File picker unavailable. Reopen the main window.")
     }
 
-    /**
-     * Beams the active payload (Capsule, Screenshot, Picked File, or Clipboard) onto the locked peer.
-     */
     fun beamActivePayload() {
-        val state = _state.value
-        val lockedPeer = state.selectedPeer
-        val session = lockedPeer?.let { state.sessions[it.peer.peerId] }
-        if (lockedPeer == null || session == null) {
-            postBanner(GazeDropStrings.of(state.locale).lockFirstNotice, isError = true)
-            return
-        }
-        when (state.activeBeamTab) {
-            BeamSourceTab.CAPSULE -> beamContextCapsule(lockedPeer.peer, session)
-            BeamSourceTab.SCREENSHOTS -> {
-                val shot = state.screenshots.firstOrNull { it.id == state.selectedScreenshotId }
-                    ?: state.screenshots.firstOrNull()
-                if (shot == null) {
-                    postBanner(GazeDropStrings.of(state.locale).noScreenshotsHint, isError = true)
-                } else {
-                    beamScreenshot(lockedPeer.peer, session, shot)
-                }
-            }
-
-            BeamSourceTab.FILE_CLIPBOARD -> {
-                val picked = state.pickedFile
-                if (picked != null) {
-                    beamPickedFile(lockedPeer.peer, session, picked)
-                } else if (state.clipboardPreview.isNotBlank()) {
-                    beamClipboardText(lockedPeer.peer, session, state.clipboardPreview)
-                } else {
-                    postBanner(GazeDropStrings.of(state.locale).noFilePickedHint, isError = true)
-                }
-            }
-
-            BeamSourceTab.KIROSHI_SCAN -> {
-                if (state.latestScanResult != null) {
-                    beamLatestScanDossier()
-                } else {
-                    scanSelectedScreenshot()
-                }
-            }
-        }
-    }
-
-    fun updateScanHint(hint: String) {
-        _state.update { it.copy(scanHintInput = hint) }
-    }
-
-    fun setCapsuleWindowOpen(open: Boolean) {
-        _state.update { it.copy(capsuleWindowOpen = open) }
-    }
-
-    /**
-     * Handles Y/B controller back press cleanly: dismisses overlays or unlocks peer before exiting app.
-     */
-    fun handleSpatialBackAction(): Boolean {
-        val st = _state.value
-        if (st.activeConsentItem != null) {
-            return true
-        }
-        if (st.lockPhase == GazeLockPhase.DWELLING) {
-            cancelGazeDwell()
-            return true
-        }
-        if (st.activeSessionForSelected != null) {
+        val cur = state.value
+        val file = cur.pickedFile ?: return
+        val peer = cur.selectedPeer?.peer ?: return
+        val session = cur.activeSessionForSelected ?: return
+        if (cur.beamArc.active || cur.confirmedSessionId != session.sessionId) return
+        if (!session.isCurrent()) {
             releaseLockForSelected()
-            return true
-        }
-        if (st.bannerMessage != null) {
-            dismissBanner()
-            return true
-        }
-        return false
-    }
-
-    fun captureCameraAndScan() {
-        val launched = ActivityBridge.requestCameraSnapshot { bitmap ->
-            val baos = ByteArrayOutputStream()
-            bitmap.compress(Bitmap.CompressFormat.JPEG, 86, baos)
-            val b64 = X25519CyberSigil.toBase64(baos.toByteArray())
-            runKiroshiAnalyze(b64)
-        }
-        if (!launched) {
-            scanSelectedScreenshot()
-        }
-    }
-
-    fun scanSelectedScreenshot() {
-        val shot = _state.value.screenshots.firstOrNull { it.id == _state.value.selectedScreenshotId }
-            ?: _state.value.screenshots.firstOrNull()
-        if (shot == null) {
-            postBanner(GazeDropStrings.of(_state.value.locale).noScreenshotsHint, isError = true)
+            errorMessage("配对已过期，请重新配对。", "This pairing has expired. Pair again.")
             return
         }
-        scope.launch(Dispatchers.IO) {
-            val bytes = mediaProvider.openScreenshotStream(shot)?.use { it.readBytes() }
-            if (bytes == null || bytes.isEmpty()) {
-                scope.launch {
-                    postBanner(
-                        localizedText(
-                            zh = "无法读取头显截图数据，请重新授权相册访问",
-                            en = "Unable to read screenshot bytes",
-                        ),
-                        isError = true,
-                    )
-                }
-                return@launch
-            }
-            val b64 = X25519CyberSigil.toBase64(bytes)
-            scope.launch { runKiroshiAnalyze(b64) }
-        }
-    }
 
-    private fun runKiroshiAnalyze(imageBase64: String) {
-        _state.update { it.copy(scanInProgress = true, scanError = null, activeBeamTab = BeamSourceTab.KIROSHI_SCAN) }
+        _state.update { it.copy(beamArc = BeamArcState(active = true, targetPeerId = peer.peerId,
+            targetPeerName = peer.displayName, payloadLabel = file.displayName), bannerMessage = null, bannerIsError = false) }
         scope.launch {
-            val hint = _state.value.scanHintInput.takeIf { it.isNotBlank() }
-            val locale = _state.value.locale.code
-            api.analyzeKiroshiScan(
-                companionUrl = _state.value.companionUrl,
-                imageBase64 = imageBase64,
-                hint = hint,
-                locale = locale,
-            ).onSuccess { result ->
-                _state.update {
-                    it.copy(
-                        scanInProgress = false,
-                        latestScanResult = result,
-                        scanError = null,
-                    )
+            try {
+                val (sha, size) = withContext(Dispatchers.IO) {
+                    media.openUriStream(file.uri)?.use { X25519CyberSigil.sha256Hex(it) } ?: throw IOException("unreadable")
                 }
-                postBanner(
-                    if (_state.value.locale == AppLocale.ZH_CN) {
-                        "歧路司扫描完成：${result.entityName} (${result.analyzerBackend})"
-                    } else {
-                        "Kiroshi Scan complete: ${result.entityName} (${result.analyzerBackend})"
+                val receipt = api.uploadStreamDirect(
+                    targetBaseUrl = session.targetUrl,
+                    session = session,
+                    sender = cur.selfCard,
+                    filename = file.displayName,
+                    mimeType = file.mimeType,
+                    kind = if (file.mimeType.startsWith("image/")) "image" else "file",
+                    totalBytes = size,
+                    sha256 = sha,
+                    requireConsent = true,
+                    openInputStream = { media.openUriStream(file.uri) ?: throw IOException("unreadable") },
+                    onProgress = { bytes, total, _ ->
+                        _state.update { it.copy(beamArc = it.beamArc.copy(bytesSent = bytes, totalBytes = total,
+                            progress = if (total == 0L) 0f else (bytes.toFloat() / total).coerceIn(0f, 1f))) }
                     },
-                )
-            }.onFailure { err ->
-                val msg = localizedText(
-                    zh = "Kiroshi 光学扫描失败，请确认 Mac 伴侣服务在线后重试",
-                    en = err.message ?: "Kiroshi optical scan failed",
-                )
-                _state.update {
-                    it.copy(
-                        scanInProgress = false,
-                        scanError = msg,
-                    )
-                }
-                postBanner(msg, isError = true)
+                ).getOrThrow()
+                val sent = receipt.copy(direction = "send", peerName = peer.displayName, peerId = peer.peerId,
+                    filename = file.displayName, totalBytes = size, sessionId = session.sessionId)
+                recordTransfer(sent)
+                _state.update { it.copy(pickedFile = null, beamArc = it.beamArc.copy(active = false,
+                    verifiedReceipt = true, completedSha256 = sha, bytesSent = size, progress = 1f)) }
+                if (sent.status == "pending_approval") observeDecision(session, sent)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(beamArc = it.beamArc.copy(active = false)) }
+                errorMessage("传输未能确认。请检查对方的收件箱和网络，然后重试。", "Delivery could not be confirmed. Check the receiver’s inbox and network before retrying.")
             }
         }
     }
 
-    fun beamLatestScanDossier() {
-        val st = _state.value
-        val scan = st.latestScanResult ?: return
-        val peer = st.selectedPeer?.peer
-        val session = peer?.let { st.sessions[it.peerId] }
-        if (peer == null || session == null) {
-            postBanner(GazeDropStrings.of(st.locale).lockFirstNotice, isError = true)
-            return
+    private suspend fun observeDecision(session: GazeSession, sent: TransferRecord) {
+        var interval = 2_000L
+        while (session.isCurrent()) {
+            delay(interval)
+            val receipt = api.fetchTransferReceipt(session.targetUrl, session, sent.transferId).getOrNull()
+            if (receipt != null && receipt.transferId == sent.transferId &&
+                receipt.sha256.equals(sent.sha256, ignoreCase = true) && receipt.status in setOf("completed", "rejected", "saved")) {
+                recordTransfer(sent.copy(status = receipt.status))
+                return
+            }
+            interval = (interval * 2).coerceAtMost(20_000L)
         }
-        val specLines = scan.specs.joinToString(" | ") { "${it.label}: ${it.value}" }
-        val capsule = ContextCapsule(
-            version = "1.0",
-            id = "scan-${UUID.randomUUID().toString().take(8)}",
-            sender = CapsuleSender(
-                peerId = st.selfCard.peerId,
-                displayName = st.selfCard.displayName,
-                deviceKind = st.selfCard.deviceKind,
-                avatarColor = st.selfCard.avatarColor,
-                sigil = session.sigil,
-            ),
-            repoName = "kiroshi-dossier",
-            branch = scan.category.ifBlank { "optical-scan" },
-            gitDiffStat = specLines.ifBlank { "backend=${scan.analyzerBackend}" },
-            summary = "${scan.entityName} — ${scan.summary}",
-            keyFiles = scan.loreTags,
-            promptIntent = buildString {
-                append("Analyze Kiroshi optical scan dossier for '${scan.entityName}'. ")
-                if (scan.detectedText.isNotBlank()) append("Detected text: ${scan.detectedText}. ")
-                if (scan.suggestedActions.isNotEmpty()) append("Suggested actions: ${scan.suggestedActions.joinToString(", ")}.")
-            },
-            targetAgent = st.capsuleDraft.targetAgent.ifBlank { "claude-code" },
-            timestamp = Instant.now().toString(),
-        )
+    }
+
+    fun approveConsentItem(item: InboxItem) = decide(item, save = true)
+    fun rejectConsentItem(item: InboxItem) = decide(item, save = false)
+
+    private fun decide(item: InboxItem, save: Boolean) {
+        val cur = state.value
+        if (!item.isLocalHeadsetInbox || item.id in cur.pendingDecisions ||
+            cur.inbox.none { it.id == item.id && it.status == "pending_approval" }) return
+        _state.update { it.copy(pendingDecisions = it.pendingDecisions + item.id, bannerMessage = null, bannerIsError = false) }
         scope.launch {
-            val targetUrl = session.targetUrl.ifBlank { peer.primaryTargetUrl(st.companionUrl) }
-            api.sendCapsuleDirect(targetUrl, session, capsule).onSuccess {
-                postBanner(
-                    if (st.locale == AppLocale.ZH_CN) {
-                        "已将 Kiroshi 扫描档案「${scan.entityName}」投送至 ${peer.displayName}"
-                    } else {
-                        "Beamed Kiroshi Dossier '${scan.entityName}' to ${peer.displayName}"
-                    },
-                )
-                fetchCompanionSnapshot()
-            }.onFailure { err ->
-                postBanner(
-                    localizedText(
-                        zh = "投送扫描档案失败，请检查与目标节点的连接",
-                        en = err.message ?: "Dossier beam failed",
-                    ),
-                    isError = true,
-                )
-            }
-        }
-    }
-
-    fun beamClipboardNow() {
-        val st = _state.value
-        val peer = st.selectedPeer?.peer
-        val session = peer?.let { st.sessions[it.peerId] }
-        if (peer == null || session == null) {
-            postBanner(GazeDropStrings.of(st.locale).lockFirstNotice, isError = true)
-            return
-        }
-        val text = mediaProvider.readClipboardText().ifBlank { st.clipboardPreview }
-        if (text.isBlank()) {
-            postBanner(GazeDropStrings.of(st.locale).clipboardEmptyHint, isError = true)
-            return
-        }
-        beamClipboardText(peer, session, text)
-    }
-
-    private fun beamContextCapsule(targetPeer: IdentityCard, session: GazeSession) {
-        val draft = _state.value.capsuleDraft
-        val (safeSummary, r1) = X25519CyberSigil.redactPotentialSecrets(
-            draft.summary.ifBlank {
-                if (_state.value.locale == AppLocale.ZH_CN) {
-                    "来自 PICO Space Pro 的实时工作区上下文交接"
-                } else {
-                    "Live workspace context handoff from PICO Space Pro"
-                }
-            },
-        )
-        val (safePrompt, r2) = X25519CyberSigil.redactPotentialSecrets(
-            draft.promptIntent.ifBlank {
-                if (_state.value.locale == AppLocale.ZH_CN) {
-                    "请查看当前仓库分支变更并继续推进修复与验证。"
-                } else {
-                    "Inspect the current repo diff and continue implementing and verifying the fix."
-                }
-            },
-        )
-        val keyFiles = draft.keyFilesText.split(',', '\n').map { it.trim() }.filter { it.isNotBlank() }
-        val self = _state.value.selfCard
-        val capsule = ContextCapsule(
-            version = "1.0",
-            id = "cap-${UUID.randomUUID().toString().take(10)}",
-            sender = CapsuleSender(
-                peerId = self.peerId,
-                displayName = self.displayName,
-                deviceKind = self.deviceKind,
-                avatarColor = self.avatarColor,
-                sigil = session.sigil,
-            ),
-            repoName = draft.repoName.ifBlank {
-                targetPeer.activeAgents.firstOrNull { it.repoName.isNotBlank() }?.repoName ?: "gazedrop-xr"
-            },
-            branch = draft.branch.ifBlank {
-                targetPeer.activeAgents.firstOrNull { it.branch.isNotBlank() }?.branch ?: "main"
-            },
-            gitDiffStat = draft.gitDiffStat.ifBlank { "Context handoff via Space Pro" },
-            summary = safeSummary,
-            keyFiles = keyFiles,
-            promptIntent = safePrompt,
-            targetAgent = draft.targetAgent.ifBlank { "claude-code" },
-            redactions = draft.redactions + r1 + r2,
-            timestamp = Instant.now().toString(),
-        )
-
-        val encodedBytes = GazeDropJsonCodec.encodeContextCapsule(capsule).toString().toByteArray(Charsets.UTF_8)
-        val sha = X25519CyberSigil.sha256Hex(encodedBytes)
-
-        _state.update {
-            it.copy(
-                beamArc = BeamArcState(
-                    active = true,
-                    targetPeerId = targetPeer.peerId,
-                    targetPeerName = targetPeer.displayName,
-                    payloadLabel = "${capsule.repoName}@${capsule.branch}.agctx.json",
-                    isCapsule = true,
-                    progress = 0.25f,
-                    totalBytes = encodedBytes.size.toLong(),
-                ),
-            )
-        }
-
-        scope.launch {
-            val targetUrl = session.targetUrl.ifBlank { targetPeer.primaryTargetUrl(_state.value.companionUrl) }
-            api.sendCapsuleDirect(targetUrl, session, capsule).onSuccess { inboxItem ->
-                _state.update {
-                    it.copy(
-                        beamArc = it.beamArc.copy(
-                            active = true,
-                            progress = 1f,
-                            bytesSent = encodedBytes.size.toLong(),
-                            speedMbps = 42.0,
-                            completedSha256 = sha,
-                            verifiedReceipt = true,
-                        ),
-                    )
-                }
-                recordLocalTransfer(
-                    TransferRecord(
-                        transferId = inboxItem.id.ifBlank { capsule.id },
-                        direction = "send",
-                        kind = "capsule",
-                        peerId = targetPeer.peerId,
-                        peerName = targetPeer.displayName,
-                        sessionId = session.sessionId,
-                        sigil = session.sigil,
-                        filename = "${capsule.repoName}.agctx.json",
-                        mimeType = "application/json",
-                        bytesSent = encodedBytes.size.toLong(),
-                        totalBytes = encodedBytes.size.toLong(),
-                        percent = 100.0,
-                        sha256 = sha,
-                        sha256Verified = true,
-                        status = "completed",
-                        completedAt = Instant.now().toString(),
-                    ),
-                )
-                postBanner(
-                    if (_state.value.locale == AppLocale.ZH_CN) {
-                        "已向 ${targetPeer.displayName} 投射三体上下文胶囊（等待对方确认）"
-                    } else {
-                        "Beamed Agent Context Capsule to ${targetPeer.displayName} (awaiting consent)"
-                    },
-                )
-                fetchCompanionSnapshot()
-            }.onFailure { err ->
-                val msg = localizedText(
-                    zh = "上下文胶囊投射失败，请确认对视锁定有效",
-                    en = err.message ?: "Capsule beam failed",
-                )
-                _state.update {
-                    it.copy(beamArc = it.beamArc.copy(active = false, errorMessage = msg))
-                }
-                postBanner(msg, isError = true)
-            }
-        }
-    }
-
-    private fun beamScreenshot(
-        targetPeer: IdentityCard,
-        session: GazeSession,
-        shot: dev.gazedrop.xr.model.LocalScreenshotItem,
-    ) {
-        scope.launch {
-            val hashStream = mediaProvider.openScreenshotStream(shot)
-            if (hashStream == null) {
-                postBanner(
-                    localizedText(zh = "无法打开所选截图文件", en = "Unable to open screenshot stream"),
-                    isError = true,
-                )
-                return@launch
-            }
-            val (sha, totalBytes) = hashStream.use { X25519CyberSigil.sha256Hex(it) }
-            streamToLockedPeer(
-                targetPeer = targetPeer,
-                session = session,
-                filename = shot.displayName,
-                mimeType = shot.mimeType,
-                kind = "image",
-                totalBytes = totalBytes,
-                sha256 = sha,
-                openStream = {
-                    mediaProvider.openScreenshotStream(shot)
-                        ?: throw IllegalStateException("Screenshot stream closed")
-                },
-            )
-        }
-    }
-
-    private fun beamPickedFile(
-        targetPeer: IdentityCard,
-        session: GazeSession,
-        picked: dev.gazedrop.xr.model.PickedLocalFile,
-    ) {
-        scope.launch {
-            val hashStream = mediaProvider.openUriStream(picked.uri)
-            if (hashStream == null) {
-                postBanner(
-                    localizedText(zh = "无法读取已选本地文件", en = "Unable to open selected file"),
-                    isError = true,
-                )
-                return@launch
-            }
-            val (sha, totalBytes) = hashStream.use { X25519CyberSigil.sha256Hex(it) }
-            streamToLockedPeer(
-                targetPeer = targetPeer,
-                session = session,
-                filename = picked.displayName,
-                mimeType = picked.mimeType,
-                kind = if (picked.mimeType.startsWith("image/")) "image" else "file",
-                totalBytes = totalBytes,
-                sha256 = sha,
-                openStream = {
-                    mediaProvider.openUriStream(picked.uri)
-                        ?: throw IllegalStateException("File stream unavailable")
-                },
-            )
-        }
-    }
-
-    private fun beamClipboardText(targetPeer: IdentityCard, session: GazeSession, text: String) {
-        scope.launch {
-            val bytes = text.toByteArray(Charsets.UTF_8)
-            val sha = X25519CyberSigil.sha256Hex(bytes)
-            streamToLockedPeer(
-                targetPeer = targetPeer,
-                session = session,
-                filename = "clipboard-${System.currentTimeMillis() % 100000}.txt",
-                mimeType = "text/plain; charset=utf-8",
-                kind = "clipboard",
-                totalBytes = bytes.size.toLong(),
-                sha256 = sha,
-                openStream = { ByteArrayInputStream(bytes) },
-            )
-        }
-    }
-
-    private suspend fun streamToLockedPeer(
-        targetPeer: IdentityCard,
-        session: GazeSession,
-        filename: String,
-        mimeType: String,
-        kind: String,
-        totalBytes: Long,
-        sha256: String,
-        openStream: () -> java.io.InputStream,
-    ) {
-        _state.update {
-            it.copy(
-                beamArc = BeamArcState(
-                    active = true,
-                    targetPeerId = targetPeer.peerId,
-                    targetPeerName = targetPeer.displayName,
-                    payloadLabel = filename,
-                    isCapsule = false,
-                    progress = 0.05f,
-                    totalBytes = totalBytes,
-                ),
-            )
-        }
-
-        val targetUrl = session.targetUrl.ifBlank { targetPeer.primaryTargetUrl(_state.value.companionUrl) }
-        api.uploadStreamDirect(
-            targetBaseUrl = targetUrl,
-            session = session,
-            sender = _state.value.selfCard,
-            filename = filename,
-            mimeType = mimeType,
-            kind = kind,
-            totalBytes = totalBytes,
-            sha256 = sha256,
-            requireConsent = _state.value.requireReceiverConsentOnFile,
-            openInputStream = openStream,
-            onProgress = { sent, total, mbps ->
-                val frac = if (total > 0L) (sent.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0.5f
-                _state.update { cur ->
-                    cur.copy(
-                        beamArc = cur.beamArc.copy(
-                            active = true,
-                            progress = frac,
-                            bytesSent = sent,
-                            totalBytes = total,
-                            speedMbps = mbps,
-                        ),
-                    )
-                }
-            },
-        ).onSuccess { record ->
-            val finalRecord = record.copy(
-                direction = "send",
-                peerId = targetPeer.peerId,
-                peerName = targetPeer.displayName,
-                sigil = session.sigil,
-                sha256 = record.sha256.ifBlank { sha256 },
-                sha256Verified = true,
-                status = record.status.ifBlank { "completed" },
-            )
-            _state.update { cur ->
-                cur.copy(
-                    beamArc = cur.beamArc.copy(
-                        active = true,
-                        progress = 1f,
-                        bytesSent = totalBytes,
-                        totalBytes = totalBytes,
-                        completedSha256 = finalRecord.sha256,
-                        verifiedReceipt = true,
-                    ),
-                )
-            }
-            recordLocalTransfer(finalRecord)
-            postBanner(
-                if (_state.value.locale == AppLocale.ZH_CN) {
-                    "投射完成：$filename · SHA-256 校验通过"
-                } else {
-                    "Beamed $filename · SHA-256 verified"
-                },
-            )
-            fetchCompanionSnapshot()
-        }.onFailure { err ->
-            val msg = localizedText(
-                zh = "文件高速投射失败，请检查局域网链路后重试",
-                en = err.message ?: "File beam failed",
-            )
-            _state.update { cur ->
-                cur.copy(beamArc = cur.beamArc.copy(active = false, errorMessage = msg))
-            }
-            postBanner(msg, isError = true)
-        }
-    }
-
-    /**
-     * Explicit Consent Gate decision (`save` | `dispatch` | `reject`).
-     */
-    fun approveConsentItem(item: InboxItem, action: String) {
-        val targetAgent = if (action == "dispatch") _state.value.selectedDispatchAgent else null
-        scope.launch {
-            if (item.isLocalHeadsetInbox) {
-                val savedPath = if (item.kind != "capsule") {
-                    receiverServer.approveLocalFile(item.id)
-                } else {
-                    saveLocalCapsuleFile(item)
-                }
-                if (action == "dispatch" && item.capsule != null && _state.value.daemonState == DaemonConnectionState.CONNECTED) {
-                    // Forward approved capsule to companion Mac Agent dispatch if connected!
-                    val selfMac = companionSelfPeer
-                    val macSession = selfMac?.let { _state.value.sessions[it.peerId] }
-                    if (selfMac != null && macSession != null) {
-                        api.sendCapsuleDirect(_state.value.companionUrl, macSession, item.capsule)
+            try {
+                val path = withContext(Dispatchers.IO) {
+                    when {
+                        !save -> { receiver.rejectLocalFile(item.id); "" }
+                        item.transfer != null -> receiver.approveLocalFile(item.id) ?: throw IOException("write_failed")
+                        item.capsule != null -> {
+                            val dir = File(appContext.filesDir, "gazedrop_inbox").apply { mkdirs() }
+                            val local = File(dir, "${item.id}.agctx.json")
+                            local.writeText(GazeDropJsonCodec.encodeContextCapsule(item.capsule).toString())
+                            local.absolutePath
+                        }
+                        else -> throw IOException("no_payload")
                     }
                 }
-                localHeadsetInbox.replaceAll { cur ->
-                    if (cur.id == item.id) {
-                        cur.copy(
-                            status = if (action == "dispatch") "dispatched" else "saved",
-                            savedPath = savedPath.orEmpty(),
-                            dispatchedAgent = targetAgent.orEmpty(),
-                            decidedAt = Instant.now().toString(),
-                        )
-                    } else {
-                        cur
-                    }
-                }
-                mergeInbox()
-                postBanner(
-                    if (_state.value.locale == AppLocale.ZH_CN) {
-                        if (action == "dispatch") "已确认并派发至 $targetAgent" else "已安全保存至本地 GazeDrop 收件箱"
-                    } else {
-                        if (action == "dispatch") "Approved & dispatched to $targetAgent" else "Saved securely to GazeDrop inbox"
-                    },
-                )
-            } else {
-                api.approveInboxItem(
-                    companionUrl = _state.value.companionUrl,
-                    itemId = item.id,
-                    action = action,
-                    targetAgent = targetAgent,
-                ).onSuccess { updated ->
-                    companionInbox = companionInbox.map { if (it.id == updated.id) updated else it }
-                    mergeInbox()
-                    postBanner(
-                        if (_state.value.locale == AppLocale.ZH_CN) {
-                            if (action == "dispatch") {
-                                "已派发至 ${updated.dispatchedAgent.ifBlank { targetAgent.orEmpty() }}"
-                            } else {
-                                "已保存至 ${updated.savedPath.substringAfterLast('/').ifBlank { "GazeDrop 收件箱" }}"
-                            }
-                        } else {
-                            if (action == "dispatch") {
-                                "Dispatched to ${updated.dispatchedAgent.ifBlank { targetAgent.orEmpty() }}"
-                            } else {
-                                "Saved to ${updated.savedPath.ifBlank { "GazeDrop inbox" }}"
-                            }
-                        },
-                    )
-                }.onFailure { err ->
-                    postBanner(
-                        localizedText(
-                            zh = "确认审批提交失败，请重试",
-                            en = err.message ?: "Approval failed",
-                        ),
-                        isError = true,
-                    )
-                }
+                val status = if (save) "saved" else "rejected"
+                _state.update { st -> st.copy(inbox = st.inbox.map {
+                    if (it.id == item.id) it.copy(status = status, savedPath = path, decidedAt = Instant.now().toString()) else it
+                }) }
+                item.transfer?.let { recordTransfer(it.copy(status = status)) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                errorMessage("文件处理失败，请检查剩余空间后重试。", "Could not finish. Check available storage and try again.")
+            } finally {
+                _state.update { it.copy(pendingDecisions = it.pendingDecisions - item.id) }
             }
         }
     }
 
-    fun rejectConsentItem(item: InboxItem) {
-        scope.launch {
-            if (item.isLocalHeadsetInbox) {
-                receiverServer.rejectLocalFile(item.id)
-                localHeadsetInbox.replaceAll { cur ->
-                    if (cur.id == item.id) cur.copy(status = "rejected", decidedAt = Instant.now().toString()) else cur
-                }
-                mergeInbox()
-            } else {
-                api.rejectInboxItem(_state.value.companionUrl, item.id).onSuccess { updated ->
-                    companionInbox = companionInbox.map { if (it.id == updated.id) updated else it }
-                    mergeInbox()
-                }
-            }
-            postBanner(
-                if (_state.value.locale == AppLocale.ZH_CN) "已拒绝该意念投射请求" else "Rejected incoming beam request",
-            )
-        }
-    }
-
-    /**
-     * Handles deep link `gazedrop://beam?peer=<id>&host=<ip>&name=<name>&kind=<kind>` from NetSight MR!
-     */
-    fun handleDeepLink(uri: Uri?) {
-        if (uri == null || !uri.scheme.equals("gazedrop", ignoreCase = true)) return
-        val peerParam = uri.getQueryParameter("peer")?.trim()
-        val hostParam = uri.getQueryParameter("host")?.trim()
-        val nameParam = uri.getQueryParameter("name")?.trim()
-        val kindParam = uri.getQueryParameter("kind")?.trim()
-        if (peerParam.isNullOrBlank() && hostParam.isNullOrBlank() && nameParam.isNullOrBlank()) return
-
-        val allCards = _state.value.peers.map { it.peer }
-        val matched = RadarLayoutEngine.matchDeepLinkPeer(allCards, peerParam, hostParam, nameParam)
-        if (matched != null) {
-            _state.update { it.copy(deepLinkPendingPeer = null) }
-            postBanner(GazeDropStrings.of(_state.value.locale).deepLinkMatched(matched.displayName))
-            lockPeerNow(matched.peerId)
-            return
-        }
-
-        // If NetSight MR supplied a valid private LAN host IP, synthesize & probe that peer immediately
-        if (!hostParam.isNullOrBlank() && LanHostGuard.isPrivateOrLoopbackHost(hostParam)) {
-            val id = peerParam?.ifBlank { "handoff-$hostParam" } ?: "handoff-$hostParam"
-            val card = IdentityCard(
-                peerId = id,
-                displayName = nameParam?.ifBlank { hostParam } ?: hostParam,
-                deviceKind = DeviceKind.fromWire(kindParam).wireValue,
-                avatarColor = "#FFB300",
-                hostname = hostParam,
-                addresses = listOf(hostParam),
-                port = 9499,
-                source = "handoff",
-            )
-            handoffAdHocPeers[id] = card
-            rebuildPeers()
-            postBanner(GazeDropStrings.of(_state.value.locale).deepLinkMatched(card.displayName))
-            lockPeerNow(id)
-            return
-        }
-
-        val queryLabel = nameParam ?: peerParam ?: hostParam ?: ""
-        _state.update { it.copy(deepLinkPendingPeer = queryLabel) }
-        postBanner(GazeDropStrings.of(_state.value.locale).deepLinkWaiting(queryLabel))
-        refreshDiscoveryNow()
-    }
-
-    fun startFullSpaceTracking() {
-        spatialTracking.start(
-            scope = scope,
-            peersProvider = { _state.value.peers },
-            onGazePeerHover = { hitPeerId ->
-                if (hitPeerId == null) {
-                    if (_state.value.lockPhase == GazeLockPhase.DWELLING) {
-                        cancelGazeDwell()
-                    }
-                } else {
-                    startGazeDwell(hitPeerId)
-                }
-            },
-            onPinchOrTriggerCommit = {
-                if (_state.value.activeSessionForSelected != null) {
-                    beamActivePayload()
-                } else {
-                    _state.value.selectedPeer?.let { lockPeerNow(it.peer.peerId) }
-                }
-            },
-        )
-    }
-
-    fun stopFullSpaceTracking() {
-        spatialTracking.stop()
-    }
-
-    fun pinSelectedPeerAnchor() {
-        val peer = _state.value.selectedPeer ?: return
-        scope.launch {
-            val anchorId = spatialTracking.pinPeerWorldAnchor(
-                peerName = peer.peer.displayName,
-                x = peer.worldX,
-                y = peer.worldY,
-                z = peer.worldZ,
-            )
-            postBanner(
-                if (_state.value.locale == AppLocale.ZH_CN) {
-                    "已将 ${peer.peer.displayName} 钉选至空间锚点 (${anchorId.take(10)})"
-                } else {
-                    "Pinned ${peer.peer.displayName} to WorldAnchor (${anchorId.take(10)})"
-                },
-            )
-        }
-    }
-
-    private fun connectCompanionDaemon() {
-        ws?.cancel()
-        val companionUrl = _state.value.companionUrl
-        _state.update { it.copy(daemonState = DaemonConnectionState.CONNECTING) }
-
-        scope.launch {
-            api.announceSelf(companionUrl, _state.value.selfCard)
-            fetchCompanionSnapshot()
-        }
-
-        ws = api.openEventWebSocket(
-            companionUrl = companionUrl,
-            onOpen = {
-                scope.launch {
-                    _state.update { it.copy(daemonState = DaemonConnectionState.CONNECTED) }
-                    api.announceSelf(companionUrl, _state.value.selfCard)
-                }
-            },
-            onEvent = { envelope ->
-                scope.launch { handleWsEnvelope(envelope) }
-            },
-            onClosedOrError = {
-                scope.launch {
-                    _state.update {
-                        it.copy(
-                            daemonState = if (it.peers.isNotEmpty()) {
-                                DaemonConnectionState.LAN_ONLY
-                            } else {
-                                DaemonConnectionState.CONNECTING
-                            },
-                        )
-                    }
-                    scheduleWsReconnect()
-                }
-            },
-        )
-    }
-
-    private fun scheduleWsReconnect() {
-        if (wsReconnectJob?.isActive == true) return
-        wsReconnectJob = scope.launch {
-            delay(3_000L)
-            connectCompanionDaemon()
-        }
-    }
-
-    private fun startCompanionHeartbeat() {
-        pollJob?.cancel()
-        pollJob = scope.launch {
-            while (isActive) {
-                delay(12_000L)
-                fetchCompanionSnapshot()
-                if (_state.value.daemonState == DaemonConnectionState.CONNECTED) {
-                    api.announceSelf(_state.value.companionUrl, _state.value.selfCard)
-                }
-            }
-        }
-    }
-
-    private suspend fun fetchCompanionSnapshot() {
-        val companionUrl = _state.value.companionUrl
-        api.fetchPeersSnapshot(companionUrl).onSuccess { snap ->
-            companionSelfPeer = snap.self
-            companionRemotePeers = snap.peers.filter { it.peerId != _state.value.selfCard.peerId }
-            val mergedSessions = _state.value.sessions.toMutableMap()
-            snap.sessions.forEach { s ->
-                if (s.status == "locked" && !mergedSessions.containsKey(s.peerId)) {
-                    mergedSessions[s.peerId] = s
-                }
-            }
-            _state.update {
-                it.copy(
-                    daemonState = DaemonConnectionState.CONNECTED,
-                    sessions = mergedSessions,
-                )
-            }
-            rebuildPeers()
-
-            api.fetchInbox(companionUrl).onSuccess { items ->
-                companionInbox = items
-                mergeInbox()
-            }
-            api.fetchTransfers(companionUrl).onSuccess { list ->
-                companionTransfers = list
-                mergeTransfers()
-            }
-        }.onFailure {
-            _state.update {
-                if (it.daemonState == DaemonConnectionState.CONNECTING) {
-                    it.copy(daemonState = DaemonConnectionState.LAN_ONLY)
-                } else {
-                    it
-                }
-            }
-        }
-    }
-
-    private fun handleWsEnvelope(env: GazeDropJsonCodec.WsEnvelope) {
-        val payloadObj = env.payload as? JsonObject ?: return
-        when (env.type) {
-            "snapshot" -> {
-                val snap = GazeDropJsonCodec.parsePeersSnapshot(payloadObj)
-                companionSelfPeer = snap.self
-                companionRemotePeers = snap.peers.filter { it.peerId != _state.value.selfCard.peerId }
-                companionInbox = snap.inbox
-                companionTransfers = snap.transfers
-                val mergedSessions = _state.value.sessions.toMutableMap()
-                snap.sessions.forEach { s ->
-                    if (s.status == "locked") mergedSessions[s.peerId] = s
-                }
-                _state.update {
-                    it.copy(
-                        daemonState = DaemonConnectionState.CONNECTED,
-                        sessions = mergedSessions,
-                    )
-                }
-                rebuildPeers()
-                mergeInbox()
-                mergeTransfers()
-            }
-
-            "peer.updated" -> {
-                val card = GazeDropJsonCodec.parseIdentityCard(payloadObj)
-                if (card.peerId != _state.value.selfCard.peerId) {
-                    companionRemotePeers = companionRemotePeers.filterNot { it.peerId == card.peerId } + card
-                    rebuildPeers()
-                }
-            }
-
-            "peer.lost" -> {
-                val lostId = payloadObj["peer_id"]?.jsonPrimitive?.content.orEmpty()
-                if (lostId.isNotBlank()) {
-                    companionRemotePeers = companionRemotePeers.filterNot { it.peerId == lostId }
-                    rebuildPeers()
-                }
-            }
-
-            "gaze_lock.established" -> {
-                val session = GazeDropJsonCodec.parseGazeSession(payloadObj)
-                val peerKey = if (session.peerId == _state.value.selfCard.peerId) {
-                    companionSelfPeer?.peerId ?: session.peerId
-                } else {
-                    session.peerId
-                }
-                val updated = _state.value.sessions.toMutableMap()
-                updated[peerKey] = session.copy(peerId = peerKey, status = "locked")
-                _state.update { it.copy(sessions = updated) }
-                rebuildPeers()
-            }
-
-            "gaze_lock.closed" -> {
-                val sessionId = payloadObj["session_id"]?.jsonPrimitive?.content.orEmpty()
-                if (sessionId.isNotBlank()) {
-                    val updated = _state.value.sessions.filterValues { it.sessionId != sessionId }
-                    _state.update { it.copy(sessions = updated) }
-                    rebuildPeers()
-                }
-            }
-
-            "transfer.progress", "transfer.started" -> {
-                val percent = payloadObj["percent"]?.jsonPrimitive?.doubleOrNull ?: 0.0
-                val speedBps = payloadObj["speed_bps"]?.jsonPrimitive?.doubleOrNull ?: 0.0
-                val filename = payloadObj["filename"]?.jsonPrimitive?.content.orEmpty()
-                val sent = payloadObj["bytes_sent"]?.jsonPrimitive?.longOrNull ?: 0L
-                val total = payloadObj["total_bytes"]?.jsonPrimitive?.longOrNull ?: 0L
-                _state.update { cur ->
-                    cur.copy(
-                        beamArc = cur.beamArc.copy(
-                            active = true,
-                            payloadLabel = filename.ifBlank { cur.beamArc.payloadLabel },
-                            progress = (percent / 100.0).toFloat().coerceIn(0f, 1f),
-                            speedMbps = speedBps / (1024.0 * 1024.0),
-                            bytesSent = sent,
-                            totalBytes = total,
-                        ),
-                    )
-                }
-            }
-
-            "transfer.completed", "transfer.failed" -> {
-                val rec = GazeDropJsonCodec.parseTransferRecord(payloadObj)
-                companionTransfers = listOf(rec) + companionTransfers.filterNot { it.transferId == rec.transferId }
-                mergeTransfers()
-            }
-
-            "inbox.pending_approval", "inbox.approved", "inbox.dispatched", "inbox.rejected" -> {
-                val item = GazeDropJsonCodec.parseInboxItem(payloadObj)
-                companionInbox = listOf(item) + companionInbox.filterNot { it.id == item.id }
-                mergeInbox()
-            }
-        }
-    }
-
-    private fun rebuildPeers() {
-        val selfId = _state.value.selfCard.peerId
-        val merged = LinkedHashMap<String, IdentityCard>()
-        companionSelfPeer?.let { merged[it.peerId] = it.copy(isCompanionHost = true) }
-        companionRemotePeers.forEach { card ->
-            if (card.peerId != selfId && !merged.containsKey(card.peerId)) {
-                merged[card.peerId] = card
-            }
-        }
-        nsdPeers.forEach { card ->
-            if (card.peerId != selfId) {
-                val existing = merged[card.peerId]
-                merged[card.peerId] = if (existing != null) {
-                    existing.copy(
-                        addresses = (existing.addresses + card.addresses).distinct(),
-                        activeAgents = existing.activeAgents.ifEmpty { card.activeAgents },
-                    )
-                } else {
-                    card
-                }
-            }
-        }
-        handoffAdHocPeers.values.forEach { card ->
-            if (!merged.containsKey(card.peerId)) {
-                merged[card.peerId] = card
-            }
-        }
-
-        val list = merged.values.toList()
-        val currentSelected = _state.value.selectedPeerId?.takeIf { id -> list.any { it.peerId == id } }
-            ?: list.firstOrNull()?.peerId
-        val placements = RadarLayoutEngine.buildPlacements(
-            peers = list,
-            sessions = _state.value.sessions,
-            selectedPeerId = currentSelected,
-        )
+    private fun recordTransfer(record: TransferRecord) {
         _state.update { cur ->
-            val selectedLocked = currentSelected != null && cur.sessions[currentSelected]?.status == "locked"
-            cur.copy(
-                peers = placements,
-                selectedPeerId = currentSelected,
-                lockPhase = when {
-                    cur.lockPhase == GazeLockPhase.DWELLING || cur.lockPhase == GazeLockPhase.HANDSHAKING -> cur.lockPhase
-                    selectedLocked -> GazeLockPhase.LOCKED
-                    else -> GazeLockPhase.IDLE
-                },
-            )
+            val updated = cur.transfers.toMutableList()
+            val index = updated.indexOfFirst { it.transferId == record.transferId && it.direction == record.direction }
+            if (index == -1) updated.add(0, record) else updated[index] = record
+            cur.copy(transfers = updated.take(64))
         }
+    }
 
-        // Resolve deferred NetSight MR deep link if the target peer just appeared on the radar!
-        val pendingQuery = _state.value.deepLinkPendingPeer
-        if (!pendingQuery.isNullOrBlank()) {
-            val matched = RadarLayoutEngine.matchDeepLinkPeer(list, pendingQuery, pendingQuery, pendingQuery)
-            if (matched != null) {
-                _state.update { it.copy(deepLinkPendingPeer = null) }
-                postBanner(GazeDropStrings.of(_state.value.locale).deepLinkMatched(matched.displayName))
-                lockPeerNow(matched.peerId)
+    fun dismissBanner() { _state.update { it.copy(bannerMessage = null, bannerIsError = false) } }
+
+    fun showStageUnavailable() = errorMessage("空间视图暂时无法打开。", "Space view is unavailable.")
+
+    private fun errorMessage(zh: String, en: String) {
+        _state.update { it.copy(bannerMessage = if (it.locale == AppLocale.ZH_CN) zh else en, bannerIsError = true) }
+    }
+
+    fun handleDeepLink(uri: Uri?) {
+        if (uri?.scheme != "gazedrop" || uri.host != "beam") return
+        val peerId = uri.getQueryParameter("peer")
+        val host = uri.getQueryParameter("host")
+        val label = uri.getQueryParameter("name")
+        val invite = localTunnelPeer(peerId, host, uri.getQueryParameter("port")?.toIntOrNull(), label)
+        if (invite != null) {
+            // Provisioning may offer a second ADB reverse tunnel. No network traffic is initiated
+            // until the user selects Pair, where the responder must prove the exact invited ID.
+            val known = savedTunnel?.takeIf { it.peerId == invite.peerId && it.port == invite.port }
+            if (known == null && state.value.sessions[invite.peerId]?.targetUrl != invite.primaryTargetUrl()) {
+                _state.update { cur -> cur.copy(sessions = cur.sessions - invite.peerId,
+                    confirmedSessionId = cur.confirmedSessionId?.takeUnless { cur.sessions[invite.peerId]?.sessionId == it }) }
             }
+            invitedPeer = invite.takeIf { known == null }
+            updatePeers()
+            selectPeer(invite.peerId)
+            return
+        }
+        val query = peerId ?: host ?: label
+        if (!query.isNullOrBlank()) {
+            _state.update { it.copy(deepLinkPendingPeer = query) }
+            updatePeers()
         }
     }
 
-    private fun mergeInbox() {
-        val combined = (localHeadsetInbox + companionInbox)
-            .distinctBy { it.id }
-            .sortedByDescending { it.status == "pending_approval" }
-        _state.update { it.copy(inbox = combined) }
+    fun handleSpatialBackAction(): Boolean {
+        if (!state.value.bannerIsError) return false
+        dismissBanner()
+        return true
     }
 
-    private fun mergeTransfers() {
-        val combined = (localTransfers + companionTransfers)
-            .distinctBy { it.transferId }
-            .take(24)
-        _state.update { it.copy(transfers = combined) }
-    }
-
-    private fun recordLocalTransfer(record: TransferRecord) {
-        localTransfers.removeAll { it.transferId == record.transferId }
-        localTransfers.add(0, record)
-        mergeTransfers()
-    }
-
-    private fun saveLocalCapsuleFile(item: InboxItem): String? = runCatching {
-        val dir = java.io.File(appContext.filesDir, "gazedrop_inbox").apply { mkdirs() }
-        val file = java.io.File(dir, "${item.id}.agctx.json")
-        val content = item.capsule?.let { GazeDropJsonCodec.encodeContextCapsule(it).toString() } ?: "{}"
-        file.writeText(content, Charsets.UTF_8)
-        file.absolutePath
-    }.getOrNull()
-
-    private fun localizedText(zh: String, en: String): String =
-        if (_state.value.locale == AppLocale.ZH_CN) zh else en
-
-    private fun postBanner(message: String, isError: Boolean = false) {
-        _state.update { it.copy(bannerMessage = message, bannerIsError = isError) }
-    }
+    private fun GazeSession.isCurrent() = status == "locked" &&
+        runCatching { Instant.parse(expiresAt).isAfter(Instant.now()) }.getOrDefault(false)
 
     private fun buildSelfIdentityCard(port: Int): IdentityCard {
         val persistedId = prefs.getString(KEY_PEER_ID, null) ?: run {
@@ -1550,12 +480,12 @@ class GazeDropController private constructor(
             peerId = persistedId,
             displayName = friendlyName,
             deviceKind = "pico-space-pro",
-            avatarColor = "#00F0FF",
+            avatarColor = "#205B89",
             hostname = persistedId,
             addresses = discoverLocalLanIpv4s(),
             port = port,
             activeAgents = emptyList(),
-            capabilities = listOf("file_beam", "context_capsule", "agent_dispatch"),
+            capabilities = listOf("file_beam", "context_capsule"),
             protocolVersion = "1",
             lastSeen = Instant.now().toString(),
             source = "self",
@@ -1580,10 +510,6 @@ class GazeDropController private constructor(
         result.distinct()
     }.getOrDefault(emptyList())
 
-    private fun defaultAppLocale(): AppLocale {
-        val lang = Locale.getDefault().language.lowercase()
-        return if (lang == "en") AppLocale.EN else AppLocale.ZH_CN
-    }
 
     companion object {
         private const val PREFS_NAME = "gazedrop_xr_prefs"
@@ -1597,4 +523,11 @@ class GazeDropController private constructor(
                 instance ?: GazeDropController(context).also { instance = it }
             }
     }
+}
+
+internal fun localTunnelPeer(id: String?, host: String?, port: Int?, name: String?): IdentityCard? {
+    if (host != "127.0.0.1" || port == null || port !in 1024..65535 ||
+        id == null || !id.matches(Regex("[A-Za-z0-9_.-]{1,80}"))) return null
+    return IdentityCard(peerId = id, displayName = name?.take(64)?.takeIf { it.isNotBlank() } ?: id,
+        deviceKind = "mac", addresses = listOf("127.0.0.1"), port = port, source = "local_invitation")
 }

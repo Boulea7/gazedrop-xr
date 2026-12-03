@@ -19,16 +19,6 @@ import dev.gazedrop.xr.ui.GazeDropSophonStageScreen
 const val GAZEDROP_CAPSULE_WINDOW_ID = "GazeDropCapsuleWindow"
 const val GAZEDROP_SOPHON_STAGE_ID = "GazeDropSophonStage"
 
-/**
- * PICO OS 6 Spatial Compose 6.3.4 Multi-Window + Full Space Stage App:
- * 1. DefaultWindowContainer (`GazeDropRadarDeck`, 1240x760dp):
- *    Kiroshi / Sophon LAN Peer Radar, X25519 Gaze-Lock Ring, Pinch-Drag Beam Deck,
- *    Kiroshi Optical Scanner, and Floating +40dp Z Holographic Consent Gate.
- * 2. WindowContainer (`GazeDropCapsuleWindow`, 720x560dp):
- *    Detached side-by-side Context Capsule diff / file / Kiroshi Dossier inspector window.
- * 3. Stage (`GazeDropSophonStage`):
- *    Full Space Mixed Reality Stage for Look-to-Lock mutual gaze pairing, optical scan & hand-pinch beaming.
- */
 fun gazeDropSpatialApp(
     scope: SpatialAppScope,
     controller: GazeDropController,

@@ -40,7 +40,7 @@ func NewHub() *Hub {
 			ReadBufferSize:  4096,
 			WriteBufferSize: 4096,
 			CheckOrigin: func(r *http.Request) bool {
-				// Access control is enforced on the HTTP handler (loopback or control token).
+				// Access control is enforced on the HTTP handler (loopback and trusted browser origin).
 				return true
 			},
 		},

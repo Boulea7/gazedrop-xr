@@ -297,9 +297,11 @@ func (m *InboxManager) Reject(itemID, reason string) (model.InboxItem, error) {
 	m.mu.Unlock()
 
 	if item.Kind != "capsule" && item.Transfer != nil && fileHooks.Reject != nil {
-		if rejectedRec, err := fileHooks.Reject(item.Transfer.TransferID); err == nil {
-			item.Transfer = &rejectedRec
+		rejectedRec, err := fileHooks.Reject(item.Transfer.TransferID)
+		if err != nil {
+			return item, err
 		}
+		item.Transfer = &rejectedRec
 	}
 
 	item.Status = "rejected"

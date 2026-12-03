@@ -9,6 +9,7 @@ import dev.gazedrop.xr.model.KiroshiScanResult
 import dev.gazedrop.xr.model.TransferRecord
 import java.io.IOException
 import java.io.InputStream
+import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
@@ -16,7 +17,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
@@ -36,19 +39,28 @@ import okio.BufferedSink
  * - Streams files/screenshots/clipboard with real byte/speed progress & SHA-256 verification
  */
 class GazeDropApiClient(
-    private val http: OkHttpClient = OkHttpClient.Builder()
+    baseClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(4, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
         .pingInterval(15, TimeUnit.SECONDS)
         .build(),
 ) {
+    private val lanTransport = LanTransport(baseClient.dns)
+    private val http = lanTransport.client(baseClient)
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
 
     private fun requireAllowed(url: String) {
         if (!LanHostGuard.isAllowedLanOrLoopbackUrl(url)) {
             throw SecurityException("Blocked non-LAN cleartext endpoint: $url")
         }
+    }
+
+    private fun requireFileSession(baseUrl: String, session: GazeSession) {
+        require(session.status == "locked" && session.sessionToken.isNotBlank() &&
+            session.targetUrl.trimEnd('/') == baseUrl.trimEnd('/') &&
+            Instant.parse(session.expiresAt).isAfter(Instant.now())
+        ) { "Pair the selected device again" }
     }
 
     suspend fun fetchPeersSnapshot(baseUrl: String): Result<GazeDropJsonCodec.PeersSnapshot> =
@@ -124,10 +136,11 @@ class GazeDropApiClient(
         targetBaseUrl: String,
         selfCard: IdentityCard,
         ttlSeconds: Int = 900,
+        expectedPeerId: String? = null,
     ): Result<GazeSession> = withContext(Dispatchers.IO) {
         runCatching {
-            val base = targetBaseUrl.trimEnd('/')
-            requireAllowed(base)
+            requireAllowed(targetBaseUrl)
+            val base = lanTransport.pinPeer(targetBaseUrl.toHttpUrl()).toString().trimEnd('/')
 
             val sessionId = "gd-${UUID.randomUUID().toString().take(12)}"
             val kp = X25519CyberSigil.generateKeyPair()
@@ -153,9 +166,11 @@ class GazeDropApiClient(
                 GazeDropJsonCodec.json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
             }
             val wire = GazeDropJsonCodec.parseHandshakeInitResponse(initRespObj)
+            if (wire.sessionId != sessionId || wire.responderPeerId.isBlank() ||
+                (expectedPeerId != null && expectedPeerId != wire.responderPeerId)
+            ) throw IOException("The responding device does not match the selected peer")
             val responderPub = X25519CyberSigil.fromBase64(wire.responderPubB64)
             val nonceB = X25519CyberSigil.fromBase64(wire.nonceBB64)
-            val effectiveSessionId = wire.sessionId.ifBlank { sessionId }
 
             val derived = X25519CyberSigil.deriveHandshake(
                 privateKey32 = kp.privateKey,
@@ -164,15 +179,15 @@ class GazeDropApiClient(
                 responderPub32 = responderPub,
                 nonceA16 = nonceA,
                 nonceB16 = nonceB,
-                sessionId = effectiveSessionId,
+                sessionId = sessionId,
             )
 
-            if (wire.sigil.isNotBlank() && wire.sigil != derived.sigil) {
-                throw SecurityException("Cyber-Sigil mismatch (MITM check): local=${derived.sigil} remote=${wire.sigil}")
+            if (wire.sigil != derived.sigil) {
+                throw SecurityException("Pairing verification failed")
             }
 
             val confirmPayload = buildJsonObject {
-                put("session_id", effectiveSessionId)
+                put("session_id", sessionId)
                 put("proof", derived.confirmProof)
             }.toString()
 
@@ -183,13 +198,18 @@ class GazeDropApiClient(
 
             val confirmObj = http.newCall(confirmReq).execute().use { resp ->
                 if (!resp.isSuccessful) throw IOException("Handshake confirm failed: HTTP ${resp.code}")
-                runCatching {
-                    GazeDropJsonCodec.json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
-                }.getOrNull()
+                GazeDropJsonCodec.json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
             }
 
+            val expiresAt = confirmObj["expires_at"]?.jsonPrimitive?.content.orEmpty()
+            if (confirmObj["session_id"]?.jsonPrimitive?.content != sessionId ||
+                confirmObj["status"]?.jsonPrimitive?.content != "locked" ||
+                confirmObj["sigil"]?.jsonPrimitive?.content != derived.sigil ||
+                !Instant.parse(expiresAt).isAfter(Instant.now())
+            ) throw IOException("The receiver did not confirm this pairing")
+
             GazeSession(
-                sessionId = effectiveSessionId,
+                sessionId = sessionId,
                 peerId = wire.responderPeerId,
                 peerName = wire.responderName,
                 peerKind = wire.responderKind,
@@ -197,9 +217,9 @@ class GazeDropApiClient(
                 sigil = derived.sigil,
                 sigilSymbols = derived.sigilSymbols,
                 sigilNames = derived.sigilNames,
-                sigilFingerprint = wire.sigilFingerprint.ifBlank { derived.sigilFingerprint },
-                status = confirmObj?.get("status")?.toString()?.trim('"') ?: "locked",
-                expiresAt = wire.expiresAt,
+                sigilFingerprint = derived.sigilFingerprint,
+                status = "locked",
+                expiresAt = expiresAt,
                 sessionToken = derived.sessionToken,
             )
         }
@@ -260,8 +280,10 @@ class GazeDropApiClient(
     ): Result<TransferRecord> = withContext(Dispatchers.IO) {
         runCatching {
             val url = "${targetBaseUrl.trimEnd('/')}/api/v1/transfers/upload"
-            requireAllowed(url)
-
+            requireFileSession(targetBaseUrl, session)
+            require(requireConsent) { "File sharing requires recipient approval" }
+            require(totalBytes >= 0 && FileTransferWire.sha256Pattern.matches(sha256)) { "File details unavailable" }
+            val safeName = FileTransferWire.safeName(filename)
             val streamingBody = object : RequestBody() {
                 override fun contentType() = mimeType.toMediaTypeOrNull() ?: "application/octet-stream".toMediaType()
                 override fun contentLength(): Long = if (totalBytes >= 0L) totalBytes else -1L
@@ -297,26 +319,49 @@ class GazeDropApiClient(
                 .url(url)
                 .header("X-GazeDrop-Session", session.sessionId)
                 .header("X-GazeDrop-Sender-ID", sender.peerId)
-                .header("X-GazeDrop-Sender-Name", sender.displayName)
-                .header("X-GazeDrop-Filename", filename)
+                .header("X-GazeDrop-Sender-Name", FileTransferWire.asciiHeader(sender.displayName))
+                .header("X-GazeDrop-Filename", FileTransferWire.asciiHeader(safeName))
+                .header("X-GazeDrop-Filename-UTF8", FileTransferWire.encodedName(safeName))
                 .header("X-GazeDrop-Mime", mimeType)
                 .header("X-GazeDrop-Size", totalBytes.toString())
                 .header("X-GazeDrop-SHA256", sha256)
                 .header("X-GazeDrop-Kind", kind)
                 .post(streamingBody)
 
-            if (session.sessionToken.isNotBlank()) {
-                reqBuilder.header("Authorization", "Bearer ${session.sessionToken}")
-            }
-            if (requireConsent) {
-                reqBuilder.header("X-GazeDrop-Require-Consent", "true")
-            }
+            reqBuilder.header("Authorization", "Bearer ${session.sessionToken}")
+                .header("X-GazeDrop-Require-Consent", "true")
 
             http.newCall(reqBuilder.build()).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) throw IOException("Upload failed (HTTP ${resp.code}): $body")
+                if (!resp.isSuccessful) throw IOException("Upload failed (HTTP ${resp.code})")
                 val obj = GazeDropJsonCodec.json.parseToJsonElement(body).jsonObject
-                GazeDropJsonCodec.parseTransferRecord(obj)
+                FileTransferWire.verifiedReceipt(obj, sha256, totalBytes)
+            }
+        }
+    }
+
+    suspend fun fetchTransferReceipt(
+        baseUrl: String,
+        session: GazeSession,
+        transferId: String,
+    ): Result<TransferRecord> = withContext(Dispatchers.IO) {
+        runCatching {
+            requireFileSession(baseUrl, session)
+            require(transferId !in setOf(".", "..") && transferId.isNotBlank())
+            val url = baseUrl.trimEnd('/').toHttpUrl().newBuilder()
+                .addPathSegments("api/v1/transfers").addPathSegment(transferId).addPathSegment("receipt").build()
+            val request = Request.Builder().url(url)
+                .header("X-GazeDrop-Session", session.sessionId)
+                .header("Authorization", "Bearer ${session.sessionToken}").build()
+            http.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) throw IOException("Receipt unavailable (HTTP ${response.code})")
+                val obj = GazeDropJsonCodec.json.parseToJsonElement(response.body?.string().orEmpty()).jsonObject
+                val record = GazeDropJsonCodec.parseTransferRecord(obj)
+                if (record.transferId != transferId || record.sessionId != session.sessionId ||
+                    !record.sha256Verified || !FileTransferWire.sha256Pattern.matches(record.sha256) ||
+                    record.status !in setOf("pending_approval", "completed", "rejected")
+                ) throw IOException("Invalid receipt for this file")
+                record
             }
         }
     }

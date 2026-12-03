@@ -11,38 +11,40 @@ object LanHostGuard {
     fun isAllowedLanOrLoopbackUrl(rawUrl: String): Boolean {
         val uri = runCatching { URI(rawUrl.trim()) }.getOrNull() ?: return false
         val scheme = uri.scheme?.lowercase() ?: return false
-        if (scheme == "https" || scheme == "wss") return !uri.host.isNullOrBlank()
-        if (scheme != "http" && scheme != "ws") return false
-        val host = uri.host?.trim()?.removePrefix("[")?.removeSuffix("]") ?: return false
-        return isPrivateOrLoopbackHost(host)
+        if (scheme !in setOf("http", "https", "ws", "wss") || uri.rawUserInfo != null) return false
+        return isPrivateOrLoopbackHost(uri.host ?: return false)
+    }
+
+    private fun normalized(host: String) = host.trim().lowercase().removePrefix("[").removeSuffix("]")
+
+    internal fun isLocalName(host: String) = host.endsWith(".local") && host.split('.').all {
+        it.length in 1..63 && it.first() != '-' && it.last() != '-' && it.all { c -> c in 'a'..'z' || c in '0'..'9' || c == '-' }
     }
 
     fun isPrivateOrLoopbackHost(rawHost: String): Boolean {
-        val host = rawHost.trim().lowercase().removePrefix("[").removeSuffix("]")
-        if (host.isEmpty()) return false
-        if (host == "localhost" || host == "127.0.0.1" || host == "::1") return true
-        if (host.endsWith(".local") && !host.contains("..")) return true
+        val host = normalized(rawHost)
+        return isLocalName(host) || privateAddressBytes(host) != null
+    }
 
-        val ipv4 = parseIpv4Bytes(host)
-        if (ipv4 != null) {
-            val a = ipv4[0]
-            val b = ipv4[1]
-            return when {
-                a == 127 -> true // Loopback 127.0.0.0/8
-                a == 10 -> true // RFC1918 10.0.0.0/8
-                a == 172 && b in 16..31 -> true // RFC1918 172.16.0.0/12
-                a == 192 && b == 168 -> true // RFC1918 192.168.0.0/16
-                a == 169 && b == 254 -> true // Link-local 169.254.0.0/16
-                a == 100 && b in 64..127 -> true // Tailscale / CGNAT 100.64.0.0/10
-                else -> false
-            }
-        }
+    internal fun privateAddressBytes(rawHost: String): ByteArray? {
+        val host = normalized(rawHost)
+        if (host == "localhost") return byteArrayOf(127, 0, 0, 1)
+        val bytes = parseIpv4Bytes(host)?.map { it.toByte() }?.toByteArray() ?: parseIpv6Bytes(host)
+        return bytes?.takeIf(::isPrivateAddress)
+    }
 
-        val ipv6 = parseIpv6Bytes(host)
-        if (ipv6 != null) {
-            return isPrivateOrLoopbackIpv6(ipv6)
+    internal fun isPrivateAddress(bytes: ByteArray): Boolean {
+        if (bytes.size != 4) return isPrivateOrLoopbackIpv6(bytes)
+        val a = bytes[0].toInt() and 0xff
+        val b = bytes[1].toInt() and 0xff
+        return when (a) {
+            127, 10 -> true
+            172 -> b in 16..31
+            192 -> b == 168
+            169 -> b == 254
+            100 -> b in 64..127
+            else -> false
         }
-        return false
     }
 
     private fun parseIpv4Bytes(host: String): IntArray? {

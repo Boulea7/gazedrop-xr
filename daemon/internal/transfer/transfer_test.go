@@ -4,8 +4,15 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/Boulea7/gazedrop-xr/daemon/internal/events"
@@ -55,8 +62,15 @@ func TestReceiveStreamSHA256AndCollisionHandling(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReceiveStream 1 failed: %v", err)
 	}
-	if rec1.Status != "completed" || !rec1.SHA256Verified || rec1.SHA256 != hexSum {
+	if rec1.Status != "pending_approval" || !rec1.SHA256Verified || rec1.SHA256 != hexSum {
 		t.Fatalf("unexpected receipt 1: %+v", rec1)
+	}
+	if _, err := os.Stat(filepath.Join(downloads, "capture.txt")); !os.IsNotExist(err) {
+		t.Fatal("file became visible in Downloads before approval")
+	}
+	rec1, err = mgr.FinalizePendingFile(rec1.TransferID)
+	if err != nil {
+		t.Fatal(err)
 	}
 	diskBytes, err := os.ReadFile(rec1.SavedPath)
 	if err != nil || !bytes.Equal(diskBytes, payload) {
@@ -74,6 +88,10 @@ func TestReceiveStreamSHA256AndCollisionHandling(t *testing.T) {
 	}, bytes.NewReader(payload))
 	if err != nil {
 		t.Fatalf("ReceiveStream 2 failed: %v", err)
+	}
+	rec2, err = mgr.FinalizePendingFile(rec2.TransferID)
+	if err != nil {
+		t.Fatal(err)
 	}
 	if rec2.SavedPath == rec1.SavedPath {
 		t.Fatalf("expected collision-safe unique path, got duplicate %q", rec2.SavedPath)
@@ -97,10 +115,9 @@ func TestChunkedTransferAndConsentGate(t *testing.T) {
 
 	var pendingID string
 	mgr := NewManager(Options{
-		DownloadsDir:   downloads,
-		StagingDir:     staging,
-		RequireConsent: true,
-		Notifier:       notify.New(false),
+		DownloadsDir: downloads,
+		StagingDir:   staging,
+		Notifier:     notify.New(false),
 		OnPendingFile: func(rec model.TransferRecord, _ string, _ []string) {
 			pendingID = rec.TransferID
 		},
@@ -115,22 +132,22 @@ func TestChunkedTransferAndConsentGate(t *testing.T) {
 
 	rec, _, err := mgr.InitChunked(ReceiveParams{
 		SenderID:       "gd-pico-2",
+		SessionID:      "session-a",
 		SenderName:     "Space Pro",
 		Filename:       "chunked.bin",
 		TotalBytes:     int64(len(full)),
 		ExpectedSHA256: hexSum,
-		RequireConsent: true,
 	})
 	if err != nil {
 		t.Fatalf("InitChunked failed: %v", err)
 	}
-	if _, err := mgr.WriteChunk(rec.TransferID, 0, bytes.NewReader(part1)); err != nil {
+	if _, err := mgr.WriteChunk(rec.TransferID, "session-a", 0, bytes.NewReader(part1)); err != nil {
 		t.Fatalf("WriteChunk 1 failed: %v", err)
 	}
-	if _, err := mgr.WriteChunk(rec.TransferID, int64(len(part1)), bytes.NewReader(part2)); err != nil {
+	if _, err := mgr.WriteChunk(rec.TransferID, "session-a", int64(len(part1)), bytes.NewReader(part2)); err != nil {
 		t.Fatalf("WriteChunk 2 failed: %v", err)
 	}
-	completed, err := mgr.CompleteChunked(rec.TransferID, hexSum)
+	completed, err := mgr.CompleteChunked(rec.TransferID, "session-a", hexSum)
 	if err != nil {
 		t.Fatalf("CompleteChunked failed: %v", err)
 	}
@@ -151,5 +168,82 @@ func TestChunkedTransferAndConsentGate(t *testing.T) {
 	gotBytes, err := os.ReadFile(finalRec.SavedPath)
 	if err != nil || !bytes.Equal(gotBytes, full) {
 		t.Fatalf("chunked reassembly mismatch")
+	}
+}
+
+func TestSendRequiresMatchingReceipt(t *testing.T) {
+	mgr := NewManager(Options{DownloadsDir: t.TempDir(), StagingDir: t.TempDir()})
+	payload := []byte("fixture")
+	sum := sha256.Sum256(payload)
+	digest := hex.EncodeToString(sum[:])
+	good := model.TransferRecord{
+		TransferID: "receiver-owned-id", Status: "pending_approval", SHA256Verified: true, SHA256: digest,
+		BytesSent: int64(len(payload)), TotalBytes: int64(len(payload)),
+	}
+	for _, test := range []struct {
+		name         string
+		edit         func(*model.TransferRecord)
+		wantVerified bool
+	}{
+		{"pending", func(*model.TransferRecord) {}, true},
+		{"missing digest", func(r *model.TransferRecord) { r.SHA256 = "" }, false},
+		{"different digest", func(r *model.TransferRecord) { r.SHA256 = strings.Repeat("0", 64) }, false},
+		{"unverified", func(r *model.TransferRecord) { r.SHA256Verified = false }, false},
+		{"wrong size", func(r *model.TransferRecord) { r.BytesSent-- }, false},
+		{"unknown status", func(r *model.TransferRecord) { r.Status = "unknown" }, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			receipt := good
+			test.edit(&receipt)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("X-GazeDrop-Require-Consent") != "true" {
+					t.Error("receiver confirmation was not requested")
+				}
+				received, err := io.ReadAll(r.Body)
+				if err != nil || !bytes.Equal(received, payload) {
+					t.Error("incomplete synthetic payload")
+				}
+				json.NewEncoder(w).Encode(receipt)
+			}))
+			defer srv.Close()
+			got, err := mgr.SendFile(t.Context(), SendParams{TargetURL: srv.URL, SessionID: "paired-test", SessionToken: "test-fixture", Filename: "notes.txt", Content: payload})
+			if (err == nil) != test.wantVerified || got.SHA256Verified != test.wantVerified {
+				t.Fatalf("verified %v error %v", got.SHA256Verified, err)
+			}
+		})
+	}
+}
+
+func TestConcurrentApprovalPreservesSameNames(t *testing.T) {
+	mgr := NewManager(Options{DownloadsDir: t.TempDir(), StagingDir: t.TempDir()})
+	const n = 8
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		payload := fmt.Sprintf("note-%d", i)
+		rec, err := mgr.ReceiveStream(ReceiveParams{Filename: "本地文件.txt", SessionID: "paired"}, strings.NewReader(payload))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rec.SHA256Verified {
+			t.Fatal("missing sender checksum was marked verified")
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			saved, err := mgr.FinalizePendingFile(rec.TransferID)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			got, err := os.ReadFile(saved.SavedPath)
+			if err != nil || string(got) != payload {
+				t.Error("approved file lost its original bytes")
+			}
+		}()
+	}
+	wg.Wait()
+	files, err := os.ReadDir(mgr.opts.DownloadsDir)
+	if err != nil || len(files) != n {
+		t.Fatalf("got %d files after %d approvals", len(files), n)
 	}
 }

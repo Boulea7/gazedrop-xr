@@ -1,11 +1,11 @@
 {
   "name": "GazeDrop XR",
   "short_name": "GazeDrop",
-  "description": "Kiroshi Gaze-Lock LAN AirDrop & Trisolaran Agent Context Telepathy for PICO Space Pro",
+  "description": "GazeDrop 局域网文件投送",
   "start_url": "/",
   "display": "standalone",
-  "theme_color": "#070d18",
-  "background_color": "transparent",
+  "theme_color": "#ffffff",
+  "background_color": "#ffffff",
   "baseplate_visibility": "hidden",
   "xr_main_scene": {
     "type": "window",
