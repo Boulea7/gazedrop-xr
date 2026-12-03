@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -78,13 +79,8 @@ func DeriveMaterial(sharedSecret, initPub, respPub, nonceA, nonceB []byte) (Deri
 	sigilMac.Write(nonceB)
 	sigilDigest := sigilMac.Sum(nil)
 
-	symbols := make([]string, 4)
-	names := make([]string, 4)
-	for i := 0; i < 4; i++ {
-		idx := int(sigilDigest[i] & 0x0F)
-		symbols[i] = SigilPalette[idx]
-		names[i] = SigilNames[idx]
-	}
+	fingerprint := hex.EncodeToString(sigilDigest[:4])
+	symbols := ComparisonSymbols(fingerprint)
 
 	tokenMac := hmac.New(sha256.New, sharedSecret)
 	tokenMac.Write([]byte("gazedrop-v1:token:"))
@@ -100,11 +96,43 @@ func DeriveMaterial(sharedSecret, initPub, respPub, nonceA, nonceB []byte) (Deri
 	return DerivedMaterial{
 		Sigil:            strings.Join(symbols, " "),
 		SigilSymbols:     symbols,
-		SigilNames:       names,
-		SigilFingerprint: hex.EncodeToString(sigilDigest[:4]),
+		SigilNames:       ComparisonNames(symbols),
+		SigilFingerprint: fingerprint,
 		SessionToken:     sessionToken,
 		SharedSecret:     secretCopy,
 	}, nil
+}
+
+// ComparisonSymbols reconstructs the public four-symbol display, which cannot authorize a request.
+func ComparisonSymbols(fingerprint string) []string {
+	if len(fingerprint) != 8 {
+		return nil
+	}
+	b, err := hex.DecodeString(fingerprint)
+	if err != nil {
+		return nil
+	}
+	symbols := make([]string, len(b))
+	for i, v := range b {
+		symbols[i] = SigilPalette[v&15]
+	}
+	return symbols
+}
+
+// ComparisonNames gives each displayed symbol its canonical spoken identifier.
+func ComparisonNames(symbols []string) []string {
+	if len(symbols) != 4 {
+		return nil
+	}
+	names := make([]string, len(symbols))
+	for i, symbol := range symbols {
+		index := slices.Index(SigilPalette[:], symbol)
+		if index < 0 {
+			return nil
+		}
+		names[i] = SigilNames[index]
+	}
+	return names
 }
 
 // ComputeConfirmProof calculates the HMAC-SHA256 proof binding a session_id to the shared secret.
@@ -237,6 +265,10 @@ func (m *Manager) HandleInit(req model.HandshakeInitRequest, self model.Identity
 
 	m.mu.Lock()
 	m.pruneLocked(now)
+	if _, exists := m.sessions[sess.SessionID]; exists {
+		m.mu.Unlock()
+		return model.HandshakeInitResponse{}, model.GazeSession{}, errors.New("pairing identifier already in use")
+	}
 	m.sessions[sess.SessionID] = &sessionRecord{
 		session:      sess,
 		sharedSecret: mat.SharedSecret,
@@ -337,8 +369,7 @@ func (m *Manager) InitiateWithPeer(ctx context.Context, targetURL string, self m
 	}
 	defer httpResp.Body.Close()
 	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
-		msg, _ := io.ReadAll(io.LimitReader(httpResp.Body, 4096))
-		return model.GazeSession{}, fmt.Errorf("peer handshake init rejected (%d): %s", httpResp.StatusCode, strings.TrimSpace(string(msg)))
+		return model.GazeSession{}, fmt.Errorf("peer rejected pairing initialization (HTTP %d)", httpResp.StatusCode)
 	}
 
 	var initResp model.HandshakeInitResponse
@@ -346,6 +377,9 @@ func (m *Manager) InitiateWithPeer(ctx context.Context, targetURL string, self m
 		return model.GazeSession{}, fmt.Errorf("decode handshake init response: %w", err)
 	}
 
+	if initResp.SessionID != sessionID || strings.TrimSpace(initResp.ResponderPeerID) == "" {
+		return model.GazeSession{}, errors.New("peer returned an unrelated pairing")
+	}
 	respPubRaw, err := base64.StdEncoding.DecodeString(initResp.ResponderPubB64)
 	if err != nil || len(respPubRaw) != X25519KeyLen {
 		return model.GazeSession{}, errors.New("peer returned invalid responder_pub_b64")
@@ -368,8 +402,8 @@ func (m *Manager) InitiateWithPeer(ctx context.Context, targetURL string, self m
 	if err != nil {
 		return model.GazeSession{}, err
 	}
-	if initResp.Sigil != "" && initResp.Sigil != mat.Sigil {
-		return model.GazeSession{}, fmt.Errorf("cyber-sigil mismatch: peer=%q local=%q", initResp.Sigil, mat.Sigil)
+	if initResp.Sigil != mat.Sigil {
+		return model.GazeSession{}, errors.New("peer pairing codes do not match")
 	}
 	if initResp.SigilFingerprint != "" && initResp.SigilFingerprint != mat.SigilFingerprint {
 		return model.GazeSession{}, fmt.Errorf("cyber-sigil fingerprint mismatch")
@@ -399,8 +433,12 @@ func (m *Manager) InitiateWithPeer(ctx context.Context, targetURL string, self m
 		}
 		defer cResp.Body.Close()
 		if cResp.StatusCode < 200 || cResp.StatusCode >= 300 {
-			msg, _ := io.ReadAll(io.LimitReader(cResp.Body, 4096))
-			return model.GazeSession{}, fmt.Errorf("peer handshake confirm rejected (%d): %s", cResp.StatusCode, strings.TrimSpace(string(msg)))
+			return model.GazeSession{}, fmt.Errorf("peer rejected pairing confirmation (HTTP %d)", cResp.StatusCode)
+		}
+		var confirmation model.HandshakeConfirmResponse
+		if err := json.NewDecoder(io.LimitReader(cResp.Body, 16*1024)).Decode(&confirmation); err != nil ||
+			confirmation.SessionID != sessionID || confirmation.Status != "locked" || confirmation.Sigil != mat.Sigil {
+			return model.GazeSession{}, errors.New("peer did not confirm the negotiated pairing")
 		}
 		status = "locked"
 	}
@@ -448,7 +486,7 @@ func (m *Manager) VerifyToken(sessionID, token string) (model.GazeSession, bool)
 	m.pruneLocked(now)
 
 	rec, ok := m.sessions[sessionID]
-	if !ok {
+	if !ok || rec.session.Status != "locked" {
 		return model.GazeSession{}, false
 	}
 	if subtle.ConstantTimeCompare([]byte(token), []byte(rec.session.SessionToken)) != 1 {
@@ -481,12 +519,7 @@ func (m *Manager) FindActiveByPeer(peerID, targetURL string) (model.GazeSession,
 	var best *sessionRecord
 	normTarget := strings.TrimRight(strings.TrimSpace(targetURL), "/")
 	for _, rec := range m.sessions {
-		if rec.session.Status == "closed" || rec.session.Status == "expired" {
-			continue
-		}
-		matched := (peerID != "" && rec.session.PeerID == peerID) ||
-			(normTarget != "" && strings.TrimRight(rec.session.TargetURL, "/") == normTarget)
-		if !matched {
+		if !rec.session.MatchesDestination(peerID, normTarget) {
 			continue
 		}
 		if best == nil || rec.expiresAt.After(best.expiresAt) {

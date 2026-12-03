@@ -40,7 +40,7 @@ func NewHub() *Hub {
 			ReadBufferSize:  4096,
 			WriteBufferSize: 4096,
 			CheckOrigin: func(r *http.Request) bool {
-				// Access control is enforced on the HTTP handler (loopback or control token).
+				// Access control is enforced on the HTTP handler (loopback and trusted browser origin).
 				return true
 			},
 		},
@@ -85,24 +85,16 @@ func (h *Hub) Publish(eventType string, payload any) {
 	}
 
 	h.mu.RLock()
-	clients := make([]*wsClient, 0, len(h.clients))
+	defer h.mu.RUnlock()
+	// A disconnect may close the channel. Hold the read lock through each nonblocking send.
 	for c := range h.clients {
-		clients = append(clients, c)
-	}
-	subs := make([]chan model.WsEvent, 0, len(h.subscribers))
-	for ch := range h.subscribers {
-		subs = append(subs, ch)
-	}
-	h.mu.RUnlock()
-
-	for _, c := range clients {
 		select {
 		case c.send <- raw:
 		default:
 			// Slow consumer: drop event rather than blocking daemon paths.
 		}
 	}
-	for _, ch := range subs {
+	for ch := range h.subscribers {
 		select {
 		case ch <- evt:
 		default:

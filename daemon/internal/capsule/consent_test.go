@@ -33,20 +33,20 @@ func syntheticSecrets() map[string]string {
 	pemHeader := "-----BEGIN " + "RSA PRIVATE KEY-----"
 	pemFooter := "-----END " + "RSA PRIVATE KEY-----"
 	return map[string]string{
-		"pem":        pemHeader + "\nMIIEowIBAAKCAQEAtokenMaterialFake\n" + pemFooter,
-		"anthropic":  "sk-" + "ant-api03-" + strings.Repeat("a", 24),
-		"openai":     "sk-" + "proj-" + strings.Repeat("b", 26),
-		"ghp":        "ghp" + "_" + strings.Repeat("c", 28),
-		"gh_pat":     "github" + "_pat_" + strings.Repeat("d", 26),
-		"slack":      "xox" + "b-" + strings.Repeat("e", 18),
-		"aws":        "AK" + "IA" + strings.Repeat("F", 16),
-		"google":     "AI" + "za" + strings.Repeat("g", 35),
-		"stripe":     "sk_" + "live_" + strings.Repeat("h", 20),
-		"jwt":        "eyJ" + strings.Repeat("j", 14) + ".eyJ" + strings.Repeat("k", 14) + "." + strings.Repeat("m", 16),
-		"bearer":     "Bearer " + strings.Repeat("n", 24),
-		"kv_secret":  "client_secret=" + strings.Repeat("p", 16),
-		"kv_passwd":  "password: " + strings.Repeat("q", 14),
-		"kv_cookie":  "cookie=" + strings.Repeat("r", 16),
+		"pem":       pemHeader + "\nMIIEowIBAAKCAQEAtokenMaterialFake\n" + pemFooter,
+		"anthropic": "sk-" + "ant-api03-" + strings.Repeat("a", 24),
+		"openai":    "sk-" + "proj-" + strings.Repeat("b", 26),
+		"ghp":       "ghp" + "_" + strings.Repeat("c", 28),
+		"gh_pat":    "github" + "_pat_" + strings.Repeat("d", 26),
+		"slack":     "xox" + "b-" + strings.Repeat("e", 18),
+		"aws":       "AK" + "IA" + strings.Repeat("F", 16),
+		"google":    "AI" + "za" + strings.Repeat("g", 35),
+		"stripe":    "sk_" + "live_" + strings.Repeat("h", 20),
+		"jwt":       "eyJ" + strings.Repeat("j", 14) + ".eyJ" + strings.Repeat("k", 14) + "." + strings.Repeat("m", 16),
+		"bearer":    "Bearer " + strings.Repeat("n", 24),
+		"kv_secret": "client_secret=" + strings.Repeat("p", 16),
+		"kv_passwd": "password: " + strings.Repeat("q", 14),
+		"kv_cookie": "cookie=" + strings.Repeat("r", 16),
 	}
 }
 
@@ -233,7 +233,6 @@ func TestUnapprovedCapsulesCanNeverTriggerLocalExecution(t *testing.T) {
 		DisableMDNS:   true,
 		DisableScan:   true,
 		DisableNotify: true,
-		ControlToken:  "local-control-secret-999",
 		ScanOptions:   scan.Options{DisableAutoNet: true},
 		DispatchFn: func(_ context.Context, agent, capPath, handoffPath string, _ model.ContextCapsule) (string, error) {
 			dispatchCalls.Add(1)
@@ -592,7 +591,6 @@ func TestKiroshiScanAnalyzeRejectsInvalidPayloadsAndEnforcesControlGuard(t *test
 		DisableMDNS:   true,
 		DisableScan:   true,
 		DisableNotify: true,
-		ControlToken:  "scan-ctl-token",
 		ScanOptions:   scan.Options{DisableAutoNet: true},
 	})
 	defer srv.Stop()
@@ -653,14 +651,14 @@ func TestKiroshiScanAnalyzeRejectsInvalidPayloadsAndEnforcesControlGuard(t *test
 		t.Fatalf("expected 403 for non-loopback /api/v1/scan/analyze, got %d", recRemote.Code)
 	}
 
-	// Non-loopback caller WITH valid control token succeeds honestly.
+	// The legacy control token does not expose a local operation to LAN clients.
 	reqAuth := httptest.NewRequest(http.MethodPost, "/api/v1/scan/analyze", strings.NewReader(`{"image_base64":"`+pngB64+`","locale":"en"}`))
 	reqAuth.RemoteAddr = "192.0.2.55:44101"
 	reqAuth.Header.Set("X-GazeDrop-Control-Token", "scan-ctl-token")
 	recAuth := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(recAuth, reqAuth)
-	if recAuth.Code != http.StatusOK {
-		t.Fatalf("expected 200 with valid control token, got %d (%s)", recAuth.Code, recAuth.Body.String())
+	if recAuth.Code != http.StatusForbidden {
+		t.Fatalf("remote control status with legacy token: %d", recAuth.Code)
 	}
 }
 

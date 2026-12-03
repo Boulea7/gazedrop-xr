@@ -19,6 +19,7 @@ import (
 	"github.com/Boulea7/gazedrop-xr/daemon/internal/capsule"
 	"github.com/Boulea7/gazedrop-xr/daemon/internal/mcp"
 	"github.com/Boulea7/gazedrop-xr/daemon/internal/model"
+	"github.com/Boulea7/gazedrop-xr/daemon/internal/notices"
 	"github.com/Boulea7/gazedrop-xr/daemon/internal/server"
 	"github.com/gorilla/websocket"
 )
@@ -61,6 +62,9 @@ func main() {
 	case "version", "--version", "-v":
 		fmt.Printf("gazedrop %s (protocol v%s)\n", server.Version, model.ProtocolVersion)
 		return
+	case "licenses", "--licenses":
+		fmt.Print(notices.Licenses)
+		return
 	case "help", "--help", "-h":
 		printUsage()
 		return
@@ -77,7 +81,7 @@ func main() {
 }
 
 func printUsage() {
-	fmt.Println(`gazedrop — Kiroshi Gaze-Lock LAN AirDrop & Trisolaran Agent Context Telepathy CLI
+	fmt.Println(`gazedrop — local device pairing, file sharing and receiver decisions
 
 Usage:
   gazedrop status [--daemon-url URL]
@@ -92,7 +96,8 @@ Usage:
   gazedrop scan <IMAGE_PATH> [--hint TEXT] [--locale zh-CN|en] [--json]
   gazedrop watch [--daemon-url URL]
   gazedrop mcp [--daemon-url URL]
-  gazedrop version`)
+  gazedrop version
+  gazedrop licenses`)
 }
 
 func parseFlagsFlexible(fs *flag.FlagSet, args []string) error {

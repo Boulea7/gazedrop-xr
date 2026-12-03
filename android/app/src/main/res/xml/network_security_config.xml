@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
-    <!-- Strict TLS by default for public internet; cleartext restricted strictly to loopback companion daemon -->
     <base-config cleartextTrafficPermitted="false" />
+    <!-- GazeDrop resolves each synthetic label to its encoded private address without external DNS. -->
     <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="true">peer.gazedrop.invalid</domain>
         <domain includeSubdomains="false">127.0.0.1</domain>
         <domain includeSubdomains="false">localhost</domain>
     </domain-config>

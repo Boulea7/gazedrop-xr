@@ -4,24 +4,15 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
-    <!-- Camera for SpatialML face/pose framing & local screenshot / media access -->
-    <uses-permission android:name="android.permission.CAMERA" />
-    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
-    <uses-permission
-        android:name="android.permission.READ_EXTERNAL_STORAGE"
-        android:maxSdkVersion="32" />
-    <!-- PICO OS 6 / Space Pro spatial, eye-gaze lock, and hand-pinch perception permissions -->
+    <!-- PICO spatial panels receive system focus and pinch events. -->
     <uses-permission android:name="com.picovr.permission.SPATIAL_DATA" />
+    <!-- Requested only when the wearer chooses eye-based device selection in Full Space. -->
     <uses-permission android:name="com.picovr.permission.EYE_TRACKING" />
-    <uses-permission android:name="com.picovr.permission.HAND_TRACKING" />
 
     <uses-feature
         android:name="android.hardware.vr.headtracking"
         android:required="false"
         android:version="1" />
-    <uses-feature
-        android:name="android.hardware.camera"
-        android:required="false" />
 
     <application
         android:name=".platform.GazeDropApplication"
@@ -49,6 +40,11 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
             </intent-filter>
             <!-- Deep link handoff from NetSight MR Kiroshi Scanner: gazedrop://beam?peer=... -->
             <intent-filter>

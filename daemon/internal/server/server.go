@@ -2,19 +2,21 @@ package server
 
 import (
 	"context"
-	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Boulea7/gazedrop-xr/daemon/internal/capsule"
 	"github.com/Boulea7/gazedrop-xr/daemon/internal/discovery"
@@ -30,39 +32,42 @@ const Version = "0.1.0"
 
 // Config configures the GazeDrop XR HTTP/WS daemon server.
 type Config struct {
-	ListenAddr     string
-	PeerID         string
-	DisplayName    string
-	DeviceKind     string
-	AvatarColor    string
-	DownloadsDir   string
-	StagingDir     string
-	InboxDir       string
-	FileConsent    bool
-	SyncClipboard  bool
-	DispatchExec   bool
-	DisableMDNS    bool
-	DisableScan    bool
-	DisableNotify  bool
-	ControlToken   string
-	HTTPClient     *http.Client
-	DispatchFn     capsule.DispatchFunc
-	AgentScannerFn func(context.Context) []model.ActiveAgent
-	ScanOptions    scan.Options
+	WebUI            http.Handler
+	ListenAddr       string
+	PeerID           string
+	DisplayName      string
+	DeviceKind       string
+	AvatarColor      string
+	DownloadsDir     string
+	StagingDir       string
+	LegacyPendingDir string
+	InboxDir         string
+	SyncClipboard    bool
+	DispatchExec     bool
+	DisableMDNS      bool
+	DisableScan      bool
+	DisableNotify    bool
+	HTTPClient       *http.Client
+	DispatchFn       capsule.DispatchFunc
+	AgentScannerFn   func(context.Context) []model.ActiveAgent
+	ScanOptions      scan.Options
 }
 
 // Server owns all GazeDrop XR subsystems and exposes the REST + WebSocket API.
 type Server struct {
-	cfg       Config
-	startedAt time.Time
-	Hub       *events.Hub
-	Registry  *discovery.Registry
-	Handshake *handshake.Manager
-	Transfer  *transfer.Manager
-	Inbox     *capsule.InboxManager
-	Scanner   *scan.Analyzer
-	Notifier  *notify.Notifier
-	handler   http.Handler
+	cfg         Config
+	startedAt   time.Time
+	Hub         *events.Hub
+	Registry    *discovery.Registry
+	Handshake   *handshake.Manager
+	Transfer    *transfer.Manager
+	Inbox       *capsule.InboxManager
+	Scanner     *scan.Analyzer
+	Notifier    *notify.Notifier
+	handler     http.Handler
+	stopCleanup context.CancelFunc
+	cleanupDone chan struct{}
+	receiptLock *os.File
 }
 
 // New constructs a fully wired GazeDrop XR server.
@@ -97,24 +102,34 @@ func New(cfg Config) *Server {
 		},
 	})
 
-	hs := handshake.NewManager(httpClient)
+	// Pairing credentials and selected files belong only to the selected endpoint.
+	peerClient := *httpClient
+	peerClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	hs := handshake.NewManager(&peerClient)
 	inbox := capsule.NewInboxManager(capsule.InboxOptions{
-		InboxDir:     cfg.InboxDir,
-		DispatchExec: cfg.DispatchExec,
-		Hub:          hub,
-		Notifier:     notifier,
-		HTTPClient:   httpClient,
-		DispatchFn:   cfg.DispatchFn,
+		LocalPeerID:   reg.Self().PeerID,
+		PairingActive: func(id string) bool { p, ok := hs.Get(id); return ok && p.Status == "locked" },
+		InboxDir:      cfg.InboxDir,
+		DispatchExec:  cfg.DispatchExec,
+		Hub:           hub,
+		Notifier:      notifier,
+		HTTPClient:    &peerClient,
+		DispatchFn:    cfg.DispatchFn,
 	})
 
+	fileClient := peerClient
+	if cfg.HTTPClient == nil {
+		fileClient.Timeout = 30 * time.Minute
+	}
 	xfer := transfer.NewManager(transfer.Options{
-		DownloadsDir:   cfg.DownloadsDir,
-		StagingDir:     cfg.StagingDir,
-		RequireConsent: cfg.FileConsent,
-		SyncClipboard:  cfg.SyncClipboard,
-		Hub:            hub,
-		Notifier:       notifier,
-		HTTPClient:     httpClient,
+		LocalPeerID:      reg.Self().PeerID,
+		DownloadsDir:     cfg.DownloadsDir,
+		StagingDir:       cfg.StagingDir,
+		SyncClipboard:    cfg.SyncClipboard,
+		Hub:              hub,
+		Notifier:         notifier,
+		HTTPClient:       &fileClient,
+		OnReceiptExpired: inbox.ForgetFile,
 		OnPendingFile: func(rec model.TransferRecord, sigil string, sigilSymbols []string) {
 			inbox.AddPendingFile(rec, sigil, sigilSymbols)
 		},
@@ -153,13 +168,73 @@ func New(cfg Config) *Server {
 }
 
 // Start starts discovery and background maintenance loops.
-func (s *Server) Start(ctx context.Context) error {
-	return s.Registry.Start(ctx)
+func (s *Server) Start(ctx context.Context) (startErr error) {
+	dir, err := lockReceiptDirectory(s.Transfer.ReceiptDirectory())
+	if err != nil {
+		return err
+	}
+	if dir != nil {
+		defer func() {
+			if startErr != nil {
+				dir.Close()
+			}
+		}()
+	}
+	receipts, err := s.Transfer.Restore()
+	if err != nil {
+		return fmt.Errorf("open local received files: %w", err)
+	}
+	for _, receipt := range receipts {
+		s.Inbox.RestoreFile(receipt.Record, receipt.ComparisonFingerprint)
+	}
+	if s.cfg.LegacyPendingDir != "" {
+		if err := s.Inbox.ImportLegacyPending(s.cfg.LegacyPendingDir); err != nil {
+			return err
+		}
+	}
+	if err := s.Registry.Start(ctx); err != nil {
+		s.Inbox.CloseLegacyPending()
+		return err
+	}
+	if !transfer.ReceiptRecoverySupported {
+		return nil
+	}
+	s.receiptLock = dir
+	run, cancel := context.WithCancel(ctx)
+	s.stopCleanup = cancel
+	done := make(chan struct{})
+	s.cleanupDone = done
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-run.Done():
+				return
+			case now := <-ticker.C:
+				s.Inbox.PruneTextExcerpts(now)
+				if err := s.Transfer.PruneRecovered(now); err != nil {
+					log.Print("could not clean up expired file receipts; will retry")
+				}
+			}
+		}
+	}()
+	return nil
 }
 
 // Stop stops background services cleanly.
 func (s *Server) Stop() {
+	if s.stopCleanup != nil {
+		s.stopCleanup()
+		<-s.cleanupDone
+	}
 	s.Registry.Stop()
+	s.Inbox.CloseLegacyPending()
+	if s.receiptLock != nil {
+		s.receiptLock.Close()
+		s.receiptLock = nil
+	}
 }
 
 // Handler returns the HTTP handler for net/http or httptest.
@@ -180,9 +255,12 @@ func (s *Server) buildRouter() http.Handler {
 	mux.HandleFunc("POST /api/v1/transfers/init", s.handleTransferInit)
 	mux.HandleFunc("PUT /api/v1/transfers/{id}/chunk", s.handleTransferChunk)
 	mux.HandleFunc("POST /api/v1/transfers/{id}/complete", s.handleTransferComplete)
+	mux.HandleFunc("GET /api/v1/transfers/{id}/receipt", s.handleTransferReceipt)
 	mux.HandleFunc("POST /api/v1/capsules/receive", s.handleCapsuleReceive)
+	mux.HandleFunc("POST "+textExcerptPath, s.handleTextExcerpt)
+	mux.HandleFunc("GET /api/v1/capsules/{id}/receipt", s.handleTextReceipt)
 
-	// Local control & real-time telemetry endpoints (loopback or X-GazeDrop-Control-Token)
+	// Local control and event streams are available from the owner loopback connection.
 	mux.Handle("GET /ws", s.requireLocalControl(http.HandlerFunc(s.Hub.ServeWS)))
 	mux.Handle("GET /api/v1/peers", s.requireLocalControl(http.HandlerFunc(s.handlePeers)))
 	mux.Handle("GET /api/v1/gaze/sessions", s.requireLocalControl(http.HandlerFunc(s.handleListSessions)))
@@ -200,31 +278,28 @@ func (s *Server) buildRouter() http.Handler {
 	mux.Handle("POST /api/v1/inbox/{id}/reject", s.requireLocalControl(http.HandlerFunc(s.handleRejectInbox)))
 	mux.Handle("POST /api/v1/scan/analyze", s.requireLocalControl(http.HandlerFunc(s.handleScanAnalyze)))
 
+	if s.cfg.WebUI != nil {
+		mux.Handle("GET /", s.requireLocalControl(s.cfg.WebUI))
+	}
 	return corsMiddleware(mux)
 }
 
 func (s *Server) requireLocalControl(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if isLoopbackRemote(r.RemoteAddr) {
+		if isLoopbackRemote(r.RemoteAddr) && isLoopbackRemote(r.Host) {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if s.cfg.ControlToken != "" {
-			tok := strings.TrimSpace(r.Header.Get("X-GazeDrop-Control-Token"))
-			if tok == "" {
-				tok = extractBearer(r.Header.Get("Authorization"))
-			}
-			if tok != "" && subtle.ConstantTimeCompare([]byte(tok), []byte(s.cfg.ControlToken)) == 1 {
-				next.ServeHTTP(w, r)
-				return
-			}
-		}
-		writeError(w, http.StatusForbidden, "local control endpoint requires loopback connection or valid control token")
+		writeError(w, http.StatusForbidden, "local control requires a loopback connection")
 	})
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	self := s.Registry.Self()
+	if !isLoopbackRemote(r.RemoteAddr) || !isLoopbackRemote(r.Host) {
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "service": "gazedropd", "protocol_version": model.ProtocolVersion})
+		return
+	}
 	writeJSON(w, http.StatusOK, model.HealthResponse{
 		Status:          "ok",
 		Service:         "gazedropd",
@@ -241,7 +316,12 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSelf(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, s.Registry.Self())
+	card := s.Registry.Self()
+	card.Capabilities = append(card.Capabilities, capsule.TextExcerptKind)
+	if !isLoopbackRemote(r.RemoteAddr) || !isLoopbackRemote(r.Host) {
+		card.ActiveAgents = nil
+	}
+	writeJSON(w, http.StatusOK, card)
 }
 
 func (s *Server) handlePeers(w http.ResponseWriter, r *http.Request) {
@@ -271,7 +351,30 @@ func (s *Server) handlePeerAnnounce(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	card.Source = "announce"
-	added := s.Registry.UpsertPeer(card, false)
+	var added bool
+	if discovery.HasLoopbackRoute(card) {
+		origin := r.Header.Get("Origin")
+		scheme := "http"
+		if r.TLS != nil {
+			scheme = "https"
+		}
+		fetchSite := r.Header.Get("Sec-Fetch-Site")
+		if !isLoopbackRemote(r.RemoteAddr) || !isLoopbackRemote(r.Host) ||
+			(origin != "" && origin != scheme+"://"+r.Host) ||
+			(fetchSite != "" && fetchSite != "same-origin" && fetchSite != "none") {
+			writeError(w, http.StatusForbidden, "only the local owner can register a loopback forward")
+			return
+		}
+		added = s.Registry.SetOwnerForward(card)
+		if !added {
+			writeError(w, http.StatusBadRequest, "invalid local forwarding identity or endpoint")
+			return
+		}
+		card.Source = discovery.OwnerForwardSource
+		card.Hostname = card.Addresses[0]
+	} else {
+		added = s.Registry.UpsertPeer(card, false)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":    true,
 		"added": added,
@@ -341,6 +444,11 @@ func (s *Server) handleGazeLock(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
+	if req.PeerID != "" && sess.PeerID != req.PeerID {
+		s.Handshake.Revoke(sess.SessionID)
+		writeError(w, http.StatusBadGateway, "selected device identity does not match pairing response")
+		return
+	}
 	if sess.Status == "locked" {
 		s.Hub.Publish("gaze_lock.established", sess)
 	} else {
@@ -351,60 +459,94 @@ func (s *Server) handleGazeLock(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleRevokeSession(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	sess, ok := s.Handshake.Revoke(id)
-	if !ok {
+	sess, live := s.Handshake.Revoke(id)
+	if live {
+		s.Inbox.PruneTextExcerpts(time.Now())
+	}
+	received, err := s.Transfer.RevokeReceiptSession(id)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not record revocation; retry")
+		return
+	}
+	if !live && !received {
 		writeError(w, http.StatusNotFound, "session not found")
 		return
 	}
-	s.Hub.Publish("gaze_lock.closed", sess)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "session": sess})
+	if live {
+		s.Hub.Publish("gaze_lock.closed", sess)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "session": sess})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
-func (s *Server) verifyOptionalPeerSession(r *http.Request, sessionID string) (model.GazeSession, error) {
+func (s *Server) verifyPeerSession(r *http.Request, sessionID string) (model.GazeSession, error) {
 	sid := strings.TrimSpace(sessionID)
-	if sid == "" {
-		sid = strings.TrimSpace(r.Header.Get("X-GazeDrop-Session"))
+	headerID := strings.TrimSpace(r.Header.Get("X-GazeDrop-Session"))
+	if sid != "" && headerID != "" && sid != headerID {
+		return model.GazeSession{}, errors.New("pairing identifiers do not match")
 	}
 	if sid == "" {
-		return model.GazeSession{}, nil
+		sid = headerID
 	}
-	token := extractBearer(r.Header.Get("Authorization"))
-	if token == "" {
-		token = strings.TrimSpace(r.Header.Get("X-GazeDrop-Token"))
+	if sid == "" {
+		return model.GazeSession{}, errors.New("paired session is required")
 	}
-	sess, ok := s.Handshake.VerifyToken(sid, token)
+	sess, ok := s.Handshake.VerifyToken(sid, peerToken(r))
 	if !ok {
 		return model.GazeSession{}, errors.New("invalid or expired Gaze-Lock session token")
 	}
 	return sess, nil
 }
 
+func peerToken(r *http.Request) string {
+	if token := extractBearer(r.Header.Get("Authorization")); token != "" {
+		return token
+	}
+	return strings.TrimSpace(r.Header.Get("X-GazeDrop-Token"))
+}
+
+func receivedFileFrom(sess model.GazeSession) transfer.ReceiveParams {
+	expires, _ := time.Parse(time.RFC3339, sess.ExpiresAt)
+	return transfer.ReceiveParams{
+		SessionID: sess.SessionID, SenderID: sess.PeerID, SenderName: sess.PeerName,
+		Sigil: sess.Sigil, SigilSymbols: sess.SigilSymbols, ReceiptFingerprint: sess.SigilFingerprint,
+		ReceiptVerifier: transfer.ReceiptVerifier(sess.SessionToken), ReceiptExpiresAt: expires,
+	}
+}
+
 func (s *Server) handleTransferUpload(w http.ResponseWriter, r *http.Request) {
-	sess, err := s.verifyOptionalPeerSession(r, "")
+	sess, err := s.verifyPeerSession(r, "")
 	if err != nil {
 		writeError(w, http.StatusUnauthorized, err.Error())
 		return
 	}
 
-	params := transfer.ReceiveParams{
-		TransferID:     r.Header.Get("X-GazeDrop-Transfer-ID"),
-		SessionID:      sess.SessionID,
-		Sigil:          sess.Sigil,
-		SigilSymbols:   sess.SigilSymbols,
-		SenderID:       firstNonEmpty(r.Header.Get("X-GazeDrop-Sender-ID"), sess.PeerID),
-		SenderName:     firstNonEmpty(r.Header.Get("X-GazeDrop-Sender-Name"), sess.PeerName),
-		Filename:       r.Header.Get("X-GazeDrop-Filename"),
-		MimeType:       r.Header.Get("X-GazeDrop-Mime"),
-		Kind:           r.Header.Get("X-GazeDrop-Kind"),
-		ExpectedSHA256: r.Header.Get("X-GazeDrop-SHA256"),
-		RequireConsent: strings.EqualFold(r.Header.Get("X-GazeDrop-Require-Consent"), "true"),
-	}
-	if sizeHdr := r.Header.Get("X-GazeDrop-Size"); sizeHdr != "" {
-		if n, err := strconv.ParseInt(sizeHdr, 10, 64); err == nil && n >= 0 {
-			params.TotalBytes = n
+	filename := r.Header.Get("X-GazeDrop-Filename")
+	if encoded := r.Header.Get("X-GazeDrop-Filename-UTF8"); encoded != "" {
+		decoded, err := url.PathUnescape(encoded)
+		if err != nil || !utf8.ValidString(decoded) {
+			writeError(w, http.StatusBadRequest, "invalid encoded filename")
+			return
 		}
-	} else if r.ContentLength > 0 {
-		params.TotalBytes = r.ContentLength
+		filename = decoded
+	}
+
+	params := receivedFileFrom(sess)
+	params.TransferID = r.Header.Get("X-GazeDrop-Transfer-ID")
+	params.Filename = filename
+	params.MimeType = r.Header.Get("X-GazeDrop-Mime")
+	params.Kind = r.Header.Get("X-GazeDrop-Kind")
+	params.ExpectedSHA256 = r.Header.Get("X-GazeDrop-SHA256")
+	if sizeHdr := r.Header.Get("X-GazeDrop-Size"); sizeHdr != "" {
+		n, err := strconv.ParseInt(sizeHdr, 10, 64)
+		if err != nil || n < 0 {
+			writeError(w, http.StatusBadRequest, "invalid transfer size")
+			return
+		}
+		params.TotalBytes, params.SizeKnown = n, true
+	} else if r.ContentLength >= 0 && !strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "multipart/") {
+		params.TotalBytes, params.SizeKnown = r.ContentLength, true
 	}
 
 	var reader io.Reader = r.Body
@@ -463,33 +605,29 @@ func (s *Server) handleTransferInit(w http.ResponseWriter, r *http.Request) {
 		Filename       string `json:"filename"`
 		MimeType       string `json:"mime_type"`
 		Kind           string `json:"kind"`
-		TotalBytes     int64  `json:"total_bytes"`
+		TotalBytes     *int64 `json:"total_bytes"`
 		ExpectedSHA256 string `json:"sha256"`
-		RequireConsent bool   `json:"require_consent"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 32*1024)).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid transfer init JSON")
 		return
 	}
-	sess, err := s.verifyOptionalPeerSession(r, req.SessionID)
+	sess, err := s.verifyPeerSession(r, req.SessionID)
 	if err != nil {
 		writeError(w, http.StatusUnauthorized, err.Error())
 		return
 	}
-	rec, chunkSize, err := s.Transfer.InitChunked(transfer.ReceiveParams{
-		TransferID:     req.TransferID,
-		SessionID:      sess.SessionID,
-		Sigil:          sess.Sigil,
-		SigilSymbols:   sess.SigilSymbols,
-		SenderID:       firstNonEmpty(req.SenderID, sess.PeerID),
-		SenderName:     firstNonEmpty(req.SenderName, sess.PeerName),
-		Filename:       req.Filename,
-		MimeType:       req.MimeType,
-		Kind:           req.Kind,
-		TotalBytes:     req.TotalBytes,
-		ExpectedSHA256: req.ExpectedSHA256,
-		RequireConsent: req.RequireConsent,
-	})
+	params := receivedFileFrom(sess)
+	params.TransferID = req.TransferID
+	params.Filename = req.Filename
+	params.MimeType = req.MimeType
+	params.Kind = req.Kind
+	params.ExpectedSHA256 = req.ExpectedSHA256
+	if req.TotalBytes != nil {
+		params.TotalBytes = *req.TotalBytes
+		params.SizeKnown = true
+	}
+	rec, chunkSize, err := s.Transfer.InitChunked(params)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -501,7 +639,8 @@ func (s *Server) handleTransferInit(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleTransferChunk(w http.ResponseWriter, r *http.Request) {
-	if _, err := s.verifyOptionalPeerSession(r, ""); err != nil {
+	sess, err := s.verifyPeerSession(r, "")
+	if err != nil {
 		writeError(w, http.StatusUnauthorized, err.Error())
 		return
 	}
@@ -512,7 +651,7 @@ func (s *Server) handleTransferChunk(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "valid non-negative offset query parameter is required")
 		return
 	}
-	rec, err := s.Transfer.WriteChunk(id, offset, r.Body)
+	rec, err := s.Transfer.WriteChunk(id, sess.SessionID, offset, r.Body)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -521,7 +660,8 @@ func (s *Server) handleTransferChunk(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleTransferComplete(w http.ResponseWriter, r *http.Request) {
-	if _, err := s.verifyOptionalPeerSession(r, ""); err != nil {
+	sess, err := s.verifyPeerSession(r, "")
+	if err != nil {
 		writeError(w, http.StatusUnauthorized, err.Error())
 		return
 	}
@@ -530,11 +670,36 @@ func (s *Server) handleTransferComplete(w http.ResponseWriter, r *http.Request) 
 		SHA256 string `json:"sha256"`
 	}
 	_ = json.NewDecoder(io.LimitReader(r.Body, 8*1024)).Decode(&req)
-	rec, err := s.Transfer.CompleteChunked(id, req.SHA256)
+	rec, err := s.Transfer.CompleteChunked(id, sess.SessionID, req.SHA256)
 	if err != nil {
 		writeError(w, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
+	writeJSON(w, http.StatusOK, rec)
+}
+
+// The paired sender can see the receiver's decision without exposing local paths.
+func (s *Server) handleTransferReceipt(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	rec, found := s.Transfer.Get(id)
+	remote, managed, permitted := s.Transfer.LookupReadOnlyReceipt(id, strings.TrimSpace(r.Header.Get("X-GazeDrop-Session")), peerToken(r))
+	if permitted {
+		writeJSON(w, http.StatusOK, remote)
+		return
+	}
+	sess, err := s.verifyPeerSession(r, "")
+	if err != nil {
+		writeError(w, http.StatusUnauthorized, err.Error())
+		return
+	}
+	// A second handshake cannot replace the original authorization attached to a durable receipt.
+	if managed || !found || rec.Direction != "receive" || rec.SessionID != sess.SessionID || rec.PeerID != sess.PeerID ||
+		(rec.Status != "pending_approval" && rec.Status != "completed" && rec.Status != "rejected") {
+		writeError(w, http.StatusNotFound, "receipt not found")
+		return
+	}
+	rec.SavedPath = ""
+	rec.Error = ""
 	writeJSON(w, http.StatusOK, rec)
 }
 
@@ -560,18 +725,20 @@ func (s *Server) handleCapsuleReceive(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	sess, err := s.verifyOptionalPeerSession(r, sessionID)
-	if err != nil {
+	sess, err := s.verifyPeerSession(r, sessionID)
+	// A local owner may still import a legacy context capsule into the consent inbox.
+	localImport := isLoopbackRemote(r.RemoteAddr) && isLoopbackRemote(r.Host) && sessionID == "" && r.Header.Get("X-GazeDrop-Session") == ""
+	if err != nil && !localImport {
 		writeError(w, http.StatusUnauthorized, err.Error())
 		return
 	}
-	if cap.Sender.PeerID == "" && sess.PeerID != "" {
+	if sess.PeerID != "" {
 		cap.Sender.PeerID = sess.PeerID
 	}
-	if cap.Sender.DisplayName == "" && sess.PeerName != "" {
+	if sess.PeerName != "" {
 		cap.Sender.DisplayName = sess.PeerName
 	}
-	if cap.Sender.DeviceKind == "" && sess.PeerKind != "" {
+	if sess.PeerKind != "" {
 		cap.Sender.DeviceKind = sess.PeerKind
 	}
 
@@ -581,9 +748,11 @@ func (s *Server) handleCapsuleReceive(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) ensureOutboundSession(ctx context.Context, peerID, targetURL, sessionID string) (model.GazeSession, error) {
 	if sessionID != "" {
-		if sess, ok := s.Handshake.Get(sessionID); ok {
-			return sess, nil
+		sess, ok := s.Handshake.Get(sessionID)
+		if !ok || !sess.MatchesDestination(peerID, targetURL) {
+			return model.GazeSession{}, errors.New("selected pairing is expired or does not match this device")
 		}
+		return sess, nil
 	}
 	if sess, ok := s.Handshake.FindActiveByPeer(peerID, targetURL); ok {
 		return sess, nil
@@ -592,21 +761,25 @@ func (s *Server) ensureOutboundSession(ctx context.Context, peerID, targetURL, s
 	if err != nil {
 		return model.GazeSession{}, err
 	}
+	if !sess.MatchesDestination(peerID, targetURL) {
+		s.Handshake.Revoke(sess.SessionID)
+		return model.GazeSession{}, errors.New("pairing did not match the selected device")
+	}
 	s.Hub.Publish("gaze_lock.established", sess)
 	return sess, nil
 }
 
 func (s *Server) handleBeamFile(w http.ResponseWriter, r *http.Request) {
 	var (
-		peerID         string
-		targetURL      string
-		sessionID      string
-		filePath       string
-		filename       string
-		mimeType       string
-		kind           string
-		content        []byte
-		requireConsent bool
+		transferID string
+		peerID     string
+		targetURL  string
+		sessionID  string
+		filePath   string
+		filename   string
+		mimeType   string
+		kind       string
+		content    []byte
 	)
 
 	ct := strings.ToLower(r.Header.Get("Content-Type"))
@@ -615,20 +788,24 @@ func (s *Server) handleBeamFile(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "invalid multipart beam request: "+err.Error())
 			return
 		}
+		transferID = r.FormValue("transfer_id")
 		peerID = r.FormValue("peer_id")
 		targetURL = r.FormValue("target_url")
 		sessionID = r.FormValue("session_id")
 		kind = r.FormValue("kind")
-		requireConsent = strings.EqualFold(r.FormValue("require_consent"), "true")
 		f, hdr, err := r.FormFile("file")
 		if err != nil {
 			writeError(w, http.StatusBadRequest, "missing 'file' in multipart request")
 			return
 		}
 		defer f.Close()
-		data, err := io.ReadAll(io.LimitReader(f, 256<<20))
+		data, err := io.ReadAll(io.LimitReader(f, (256<<20)+1))
 		if err != nil {
 			writeError(w, http.StatusBadRequest, "read multipart file: "+err.Error())
+			return
+		}
+		if len(data) > 256<<20 {
+			writeError(w, http.StatusRequestEntityTooLarge, "file exceeds 256 MiB form upload limit")
 			return
 		}
 		content = data
@@ -636,21 +813,22 @@ func (s *Server) handleBeamFile(w http.ResponseWriter, r *http.Request) {
 		mimeType = firstNonEmpty(r.FormValue("mime"), hdr.Header.Get("Content-Type"))
 	} else {
 		var req struct {
-			PeerID         string `json:"peer_id"`
-			TargetURL      string `json:"target_url"`
-			SessionID      string `json:"session_id"`
-			FilePath       string `json:"file_path"`
-			Filename       string `json:"filename"`
-			Mime           string `json:"mime"`
-			ContentBase64  string `json:"content_base64"`
-			TextContent    string `json:"text_content"`
-			Kind           string `json:"kind"`
-			RequireConsent bool   `json:"require_consent"`
+			TransferID    string `json:"transfer_id"`
+			PeerID        string `json:"peer_id"`
+			TargetURL     string `json:"target_url"`
+			SessionID     string `json:"session_id"`
+			FilePath      string `json:"file_path"`
+			Filename      string `json:"filename"`
+			Mime          string `json:"mime"`
+			ContentBase64 string `json:"content_base64"`
+			TextContent   string `json:"text_content"`
+			Kind          string `json:"kind"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 64<<20)).Decode(&req); err != nil {
 			writeError(w, http.StatusBadRequest, "invalid beam file JSON: "+err.Error())
 			return
 		}
+		transferID = req.TransferID
 		peerID = req.PeerID
 		targetURL = req.TargetURL
 		sessionID = req.SessionID
@@ -658,7 +836,6 @@ func (s *Server) handleBeamFile(w http.ResponseWriter, r *http.Request) {
 		filename = req.Filename
 		mimeType = req.Mime
 		kind = req.Kind
-		requireConsent = req.RequireConsent
 		if req.ContentBase64 != "" {
 			decoded, err := base64.StdEncoding.DecodeString(req.ContentBase64)
 			if err != nil {
@@ -679,14 +856,19 @@ func (s *Server) handleBeamFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "peer not found; pass valid peer_id or target_url")
 		return
 	}
-	if filePath == "" && len(content) == 0 {
+	if filePath == "" && content == nil {
 		writeError(w, http.StatusBadRequest, "file_path, content_base64, text_content, or multipart file is required")
 		return
 	}
 
-	sess, _ := s.ensureOutboundSession(r.Context(), peerCard.PeerID, resolvedURL, sessionID)
+	sess, err := s.ensureOutboundSession(r.Context(), peerCard.PeerID, resolvedURL, sessionID)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
 
 	rec, err := s.Transfer.SendFile(r.Context(), transfer.SendParams{
+		TransferID:   transferID,
 		TargetURL:    resolvedURL,
 		PeerID:       firstNonEmpty(peerCard.PeerID, sess.PeerID),
 		PeerName:     firstNonEmpty(peerCard.DisplayName, sess.PeerName),
@@ -699,10 +881,16 @@ func (s *Server) handleBeamFile(w http.ResponseWriter, r *http.Request) {
 		MimeType:     mimeType,
 		Kind:         kind,
 		Content:      content,
-		RequireCons:  requireConsent,
 	})
 	if err != nil {
-		writeError(w, http.StatusBadGateway, err.Error())
+		status := http.StatusBadGateway
+		switch {
+		case errors.Is(err, transfer.ErrInvalidTransferID):
+			status = http.StatusBadRequest
+		case errors.Is(err, transfer.ErrTransferIDInUse):
+			status = http.StatusConflict
+		}
+		writeError(w, status, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, rec)
@@ -710,12 +898,11 @@ func (s *Server) handleBeamFile(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleBeamClipboard(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		PeerID         string `json:"peer_id"`
-		TargetURL      string `json:"target_url"`
-		SessionID      string `json:"session_id"`
-		Text           string `json:"text"`
-		Filename       string `json:"filename"`
-		RequireConsent bool   `json:"require_consent"`
+		PeerID    string `json:"peer_id"`
+		TargetURL string `json:"target_url"`
+		SessionID string `json:"session_id"`
+		Text      string `json:"text"`
+		Filename  string `json:"filename"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid beam clipboard JSON")
@@ -735,7 +922,11 @@ func (s *Server) handleBeamClipboard(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "peer not found; pass valid peer_id or target_url")
 		return
 	}
-	sess, _ := s.ensureOutboundSession(r.Context(), peerCard.PeerID, resolvedURL, req.SessionID)
+	sess, err := s.ensureOutboundSession(r.Context(), peerCard.PeerID, resolvedURL, req.SessionID)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
 	rec, err := s.Transfer.SendFile(r.Context(), transfer.SendParams{
 		TargetURL:    resolvedURL,
 		PeerID:       firstNonEmpty(peerCard.PeerID, sess.PeerID),
@@ -748,7 +939,6 @@ func (s *Server) handleBeamClipboard(w http.ResponseWriter, r *http.Request) {
 		MimeType:     "text/plain; charset=utf-8",
 		Kind:         "clipboard",
 		Content:      []byte(text),
-		RequireCons:  req.RequireConsent,
 	})
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
@@ -860,7 +1050,11 @@ func (s *Server) handleBeamCapsule(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	sess, _ := s.ensureOutboundSession(r.Context(), peerCard.PeerID, resolvedURL, req.SessionID)
+	sess, err := s.ensureOutboundSession(r.Context(), peerCard.PeerID, resolvedURL, req.SessionID)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
 	if sess.Sigil != "" {
 		cap.Sender.Sigil = sess.Sigil
 	}
@@ -891,6 +1085,24 @@ func (s *Server) handleGetTransfer(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		writeError(w, http.StatusNotFound, "transfer not found")
 		return
+	}
+	if rec.Direction == "send" && rec.Status == "pending_approval" {
+		if session, ok := s.Handshake.Get(rec.SessionID); ok && session.Status == "locked" {
+			// Polling an older or offline peer never implies that a transfer was accepted.
+			ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+			defer cancel()
+			if updated, err := s.Transfer.RefreshReceipt(ctx, rec, session); err == nil {
+				rec = updated
+			} else {
+				// Another poll may have received a final decision while this request was in flight.
+				rec, _ = s.Transfer.Get(id)
+				if rec.Status == "pending_approval" {
+					rec.ReceiptCheck = "unavailable"
+				}
+			}
+		} else {
+			rec.ReceiptCheck = "pairing_expired"
+		}
 	}
 	writeJSON(w, http.StatusOK, rec)
 }
@@ -927,11 +1139,25 @@ func (s *Server) handleApproveInbox(w http.ResponseWriter, r *http.Request) {
 		Action      string `json:"action"`
 		TargetAgent string `json:"target_agent"`
 	}
-	_ = json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&req)
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16*1024))
+	if item, ok := s.Inbox.Get(id); ok && item.Purpose == capsule.TextExcerptKind {
+		decoder.DisallowUnknownFields()
+		var trailing any
+		if decoder.Decode(&req) != nil || decoder.Decode(&trailing) != io.EOF {
+			writeError(w, http.StatusBadRequest, "invalid_excerpt_decision")
+			return
+		}
+	} else {
+		_ = decoder.Decode(&req)
+	}
 	item, err := s.Inbox.Approve(r.Context(), id, capsule.ApproveOptions{
 		Action:      req.Action,
 		TargetAgent: req.TargetAgent,
 	})
+	if errors.Is(err, capsule.ErrLegacyApproval) || errors.Is(err, capsule.ErrExcerptAction) {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -971,11 +1197,15 @@ func (s *Server) handleScanAnalyze(w http.ResponseWriter, r *http.Request) {
 func corsMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := r.Header.Get("Origin")
-		if origin != "" && isAllowedOrigin(origin) {
+		if origin != "" {
+			if !isAllowedOrigin(origin) {
+				writeError(w, http.StatusForbidden, "untrusted browser origin")
+				return
+			}
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Vary", "Origin")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-GazeDrop-Control-Token, X-GazeDrop-Session, X-GazeDrop-Token, X-GazeDrop-Transfer-ID, X-GazeDrop-Sender-ID, X-GazeDrop-Sender-Name, X-GazeDrop-Filename, X-GazeDrop-Mime, X-GazeDrop-Size, X-GazeDrop-SHA256, X-GazeDrop-Kind, X-GazeDrop-Require-Consent")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-GazeDrop-Session, X-GazeDrop-Token, X-GazeDrop-Transfer-ID, X-GazeDrop-Sender-ID, X-GazeDrop-Sender-Name, X-GazeDrop-Filename, X-GazeDrop-Filename-UTF8, X-GazeDrop-Mime, X-GazeDrop-Size, X-GazeDrop-SHA256, X-GazeDrop-Kind, X-GazeDrop-Require-Consent")
 		}
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
@@ -986,13 +1216,12 @@ func corsMiddleware(next http.Handler) http.Handler {
 }
 
 func isAllowedOrigin(origin string) bool {
-	o := strings.ToLower(strings.TrimSpace(origin))
-	return o == "null" ||
-		strings.HasPrefix(o, "http://localhost") ||
-		strings.HasPrefix(o, "https://localhost") ||
-		strings.HasPrefix(o, "http://127.0.0.1") ||
-		strings.HasPrefix(o, "https://127.0.0.1") ||
-		strings.HasPrefix(o, "capacitor://")
+	u, err := url.Parse(origin)
+	if err != nil || u.User != nil || u.Path != "" || u.Opaque != "" || u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
+	return (u.Scheme == "http" || u.Scheme == "https" || u.Scheme == "capacitor") && isLoopbackRemote(u.Host)
+
 }
 
 func isLoopbackRemote(remoteAddr string) bool {
@@ -1001,7 +1230,7 @@ func isLoopbackRemote(remoteAddr string) bool {
 		host = remoteAddr
 	}
 	host = strings.Trim(host, "[]")
-	if host == "localhost" {
+	if strings.EqualFold(host, "localhost") {
 		return true
 	}
 	ip := net.ParseIP(host)

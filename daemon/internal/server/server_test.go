@@ -3,8 +3,10 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
@@ -91,7 +93,7 @@ func TestEndToEndPeerGazeLockFileAndCapsuleConsent(t *testing.T) {
 	}
 
 	// 2. Node A beams a real local file to Node B over the locked session.
-	srcFile := filepath.Join(t.TempDir(), "kiroshi-capture.txt")
+	srcFile := filepath.Join(t.TempDir(), "会议摘要 + 1.txt")
 	wantBytes := []byte("Real PICO Space Pro Kiroshi capture payload 2026")
 	if err := os.WriteFile(srcFile, wantBytes, 0o644); err != nil {
 		t.Fatal(err)
@@ -108,11 +110,37 @@ func TestEndToEndPeerGazeLockFileAndCapsuleConsent(t *testing.T) {
 	var sentRec model.TransferRecord
 	_ = json.NewDecoder(resp.Body).Decode(&sentRec)
 	resp.Body.Close()
-	if sentRec.Status != "completed" || !sentRec.SHA256Verified {
-		t.Fatalf("expected completed sha256-verified file transfer, got %+v", sentRec)
+	if sentRec.Status != "pending_approval" || !sentRec.SHA256Verified {
+		t.Fatalf("expected verified delivery awaiting approval, got %+v", sentRec)
 	}
 
-	savedFile := filepath.Join(downloadsB, "kiroshi-capture.txt")
+	savedFile := filepath.Join(downloadsB, "会议摘要 + 1.txt")
+	if _, err := os.Stat(savedFile); !os.IsNotExist(err) {
+		t.Fatal("file saved before approval")
+	}
+	items := srvB.Inbox.List("pending_approval")
+	if len(items) != 1 || items[0].Transfer == nil || items[0].Transfer.Filename != filepath.Base(savedFile) {
+		t.Fatal("verified UTF-8 filename missing from inbox")
+	}
+	approval, err := http.Post(tsB.URL+"/api/v1/inbox/"+items[0].ID+"/approve", "application/json", strings.NewReader(`{"action":"save"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	approval.Body.Close()
+	if approval.StatusCode != http.StatusOK {
+		t.Fatalf("approval status %d", approval.StatusCode)
+	}
+
+	poll, err := http.Get(tsA.URL + "/api/v1/transfers/" + sentRec.TransferID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var confirmed model.TransferRecord
+	err = json.NewDecoder(poll.Body).Decode(&confirmed)
+	poll.Body.Close()
+	if err != nil || confirmed.Status != "completed" || confirmed.SavedPath != "" {
+		t.Fatalf("sender did not see receiver's decision: %s (%v)", confirmed.Status, err)
+	}
 	gotBytes, err := os.ReadFile(savedFile)
 	if err != nil || !bytes.Equal(gotBytes, wantBytes) {
 		t.Fatalf("received file mismatch on Node B: err=%v", err)
@@ -170,7 +198,7 @@ func TestEndToEndPeerGazeLockFileAndCapsuleConsent(t *testing.T) {
 	// 5. Verify live WebSocket events arrived on Node B (gaze_lock + transfer + inbox events).
 	seenTypes := make(map[string]bool)
 	_ = wsConn.SetReadDeadline(time.Now().Add(2 * time.Second))
-	for i := 0; i < 12; i++ {
+	for i := 0; i < 24; i++ {
 		var evt model.WsEvent
 		if err := wsConn.ReadJSON(&evt); err != nil {
 			break
@@ -194,7 +222,6 @@ func TestLocalControlGuardRejectsNonLoopbackRequests(t *testing.T) {
 		DisableMDNS:   true,
 		DisableScan:   true,
 		DisableNotify: true,
-		ControlToken:  "test-control-secret",
 	})
 	defer srv.Stop()
 
@@ -206,14 +233,14 @@ func TestLocalControlGuardRejectsNonLoopbackRequests(t *testing.T) {
 		t.Fatalf("expected 403 for non-loopback control call, got %d", rec.Code)
 	}
 
-	// Same call with valid control token succeeds.
+	// A legacy control token still requires a loopback connection.
 	req2 := httptest.NewRequest(http.MethodGet, "/api/v1/inbox", nil)
 	req2.RemoteAddr = "192.168.1.99:54321"
 	req2.Header.Set("X-GazeDrop-Control-Token", "test-control-secret")
 	rec2 := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec2, req2)
-	if rec2.Code != http.StatusOK {
-		t.Fatalf("expected 200 with valid control token, got %d", rec2.Code)
+	if rec2.Code != http.StatusForbidden {
+		t.Fatalf("remote control status with legacy token: %d", rec2.Code)
 	}
 
 	// Non-loopback scan analyze must also be blocked with 403.
@@ -259,5 +286,129 @@ func TestKiroshiScanAnalyzeEndpoint(t *testing.T) {
 	}
 	if len(res.Specs) < 3 || len(res.LoreTags) == 0 || len(res.SuggestedActions) == 0 {
 		t.Fatalf("expected populated specs/lore_tags/suggested_actions, got %+v", res)
+	}
+}
+
+func TestFileDecisionBelongsToPairedReceiver(t *testing.T) {
+	a, _, _, _ := newTestNode(t, "sender-test", "Phone", "pico-space-pro")
+	b, tsB, downloads, _ := newTestNode(t, "receiver-test", "Desk", "mac")
+	c, _, _, _ := newTestNode(t, "other-test", "Other", "mac")
+	pair := func(client *Server) model.GazeSession {
+		t.Helper()
+		s, err := client.Handshake.InitiateWithPeer(t.Context(), tsB.URL, client.Registry.Self(), 900, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	owner, other := pair(a), pair(c)
+	request := func(method, path, body string, pairing *model.GazeSession, headers map[string]string) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		r.RemoteAddr = "192.0.2.1:50000"
+		if pairing != nil {
+			r.Header.Set("X-GazeDrop-Session", pairing.SessionID)
+			r.Header.Set("Authorization", "Bearer "+pairing.SessionToken)
+		}
+		for k, v := range headers {
+			r.Header.Set(k, v)
+		}
+		w := httptest.NewRecorder()
+		b.Handler().ServeHTTP(w, r)
+		return w
+	}
+	for _, endpoint := range []struct{ method, path, body string }{
+		{"POST", "/api/v1/transfers/upload", "hello"}, {"POST", "/api/v1/transfers/init", "{}"},
+		{"PUT", "/api/v1/transfers/unknown/chunk?offset=0", "hello"},
+		{"POST", "/api/v1/transfers/unknown/complete", "{}"},
+		{"GET", "/api/v1/transfers/unknown/receipt", ""},
+	} {
+		if w := request(endpoint.method, endpoint.path, endpoint.body, nil, nil); w.Code != http.StatusUnauthorized {
+			t.Errorf("%s %s without pairing returned %d", endpoint.method, endpoint.path, w.Code)
+		}
+	}
+
+	payload := "hello"
+	hash := fmt.Sprintf("%x", sha256.Sum256([]byte(payload)))
+	setup := request("POST", "/api/v1/transfers/init", `{"filename":"notes.txt","total_bytes":5,"sha256":"`+hash+`"}`, &owner, nil)
+	var initialized struct {
+		Transfer model.TransferRecord `json:"transfer"`
+	}
+	if setup.Code != http.StatusCreated || json.Unmarshal(setup.Body.Bytes(), &initialized) != nil {
+		t.Fatalf("chunk initialization status %d", setup.Code)
+	}
+	base := "/api/v1/transfers/" + initialized.Transfer.TransferID
+	if w := request("PUT", base+"/chunk?offset=0", payload, &other, nil); w.Code == http.StatusOK {
+		t.Fatal("different pairing wrote chunk")
+	}
+	if w := request("POST", base+"/complete", "{}", &other, nil); w.Code == http.StatusOK {
+		t.Fatal("different pairing completed transfer")
+	}
+	if w := request("GET", base+"/receipt", "", &other, nil); w.Code != http.StatusNotFound {
+		t.Fatalf("receipt visibility %d", w.Code)
+	}
+	if w := request("PUT", base+"/chunk?offset=2", payload[2:], &owner, nil); w.Code != http.StatusOK {
+		t.Fatal("valid out-of-order chunk rejected")
+	}
+	if w := request("POST", base+"/complete", "{}", &owner, nil); w.Code == http.StatusOK {
+		t.Fatal("accepted incomplete file")
+	}
+	if w := request("PUT", base+"/chunk?offset=0", payload[:2], &owner, nil); w.Code != http.StatusOK {
+		t.Fatal("missing range retry failed")
+	}
+	if w := request("POST", base+"/complete", "{}", &owner, nil); w.Code != http.StatusOK {
+		t.Fatalf("complete status %d", w.Code)
+	}
+	items := b.Inbox.List("pending_approval")
+	if len(items) != 1 || items[0].Sender.PeerID != a.Registry.Self().PeerID {
+		t.Fatal("missing receiver decision")
+	}
+	if _, err := b.Inbox.Reject(items[0].ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	rejected := request("GET", base+"/receipt", "", &owner, nil)
+	var receipt model.TransferRecord
+	if json.Unmarshal(rejected.Body.Bytes(), &receipt) != nil || receipt.Status != "rejected" || receipt.SavedPath != "" || receipt.SHA256 != hash || !receipt.SHA256Verified {
+		t.Fatalf("rejection receipt status %d, decision %q", rejected.Code, receipt.Status)
+	}
+	if entries, err := os.ReadDir(downloads); !os.IsNotExist(err) && (err != nil || len(entries) > 0) {
+		t.Fatal("rejected file reached Downloads")
+	}
+	if ok, _ := filepath.Glob(filepath.Join(b.cfg.StagingDir, "*.part")); len(ok) != 0 {
+		t.Fatal("rejected file left staging data")
+	}
+	if _, err := a.ensureOutboundSession(t.Context(), a.Registry.Self().PeerID, tsB.URL, owner.SessionID); err == nil {
+		t.Fatal("outbound session used for another peer")
+	}
+	if _, err := a.ensureOutboundSession(t.Context(), owner.PeerID, tsB.URL+"/other", owner.SessionID); err == nil {
+		t.Fatal("outbound session used for another endpoint")
+	}
+	a.Handshake.Revoke(owner.SessionID)
+	if _, err := a.ensureOutboundSession(t.Context(), owner.PeerID, tsB.URL, owner.SessionID); err == nil {
+		t.Fatal("revoked explicit pairing was recreated")
+	}
+}
+
+func TestLoopbackControlRoutesUseLoopbackBrowserOrigins(t *testing.T) {
+	b, _, _, _ := newTestNode(t, "test", "Desk", "mac")
+	for _, path := range []string{"/api/v1/peers", "/api/v1/inbox", "/api/v1/gaze/sessions", "/ws"} {
+		for _, test := range []struct {
+			addr, host, origin string
+			want               int
+		}{
+			{"192.0.2.1:1234", "192.0.2.2:9499", "", 403},
+			{"127.0.0.1:1234", "unrelated.example:9499", "", 403},
+			{"127.0.0.1:1234", "127.0.0.1:9499", "https://unrelated.example", 403},
+		} {
+			r := httptest.NewRequest("GET", path, nil)
+			r.RemoteAddr = test.addr
+			r.Host = test.host
+			r.Header.Set("Origin", test.origin)
+			w := httptest.NewRecorder()
+			b.Handler().ServeHTTP(w, r)
+			if w.Code != test.want {
+				t.Errorf("%s status %d", path, w.Code)
+			}
+		}
 	}
 }

@@ -1,20 +1,28 @@
 package dev.gazedrop.xr.network
 
+import android.content.ContentValues
 import android.content.Context
 import android.os.Environment
+import android.provider.MediaStore
 import dev.gazedrop.xr.crypto.X25519CyberSigil
 import dev.gazedrop.xr.model.CapsuleSender
+import dev.gazedrop.xr.model.ContextCapsule
 import dev.gazedrop.xr.model.GazeSession
 import dev.gazedrop.xr.model.IdentityCard
 import dev.gazedrop.xr.model.InboxItem
+import dev.gazedrop.xr.model.IncomingFileProgress
 import dev.gazedrop.xr.model.TransferRecord
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
+import java.io.EOFException
 import java.io.File
+import java.io.IOException
 import java.io.OutputStream
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.security.MessageDigest
 import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -36,37 +44,62 @@ import kotlinx.serialization.json.put
  * X25519 Gaze-Lock handshakes and beam files or Trisolaran Agent Context Capsules directly
  * into this headset's Floating +40dp Z Holographic Consent Gate.
  */
-class LocalPeerReceiverServer(
-    private val context: Context,
+class LocalPeerReceiverServer internal constructor(
+    stagingDirectory: File,
+    private val publishDownload: (File, TransferRecord) -> String,
     private val selfProvider: () -> IdentityCard,
     private val onSessionEstablished: (GazeSession) -> Unit,
     private val onIncomingConsentItem: (InboxItem) -> Unit,
+    private val onIncomingProgress: (String, IncomingFileProgress?) -> Unit = { _, _ -> },
+    private val clock: () -> Instant = { Instant.now() },
 ) {
+    constructor(
+        context: Context,
+        selfProvider: () -> IdentityCard,
+        onSessionEstablished: (GazeSession) -> Unit,
+        onIncomingConsentItem: (InboxItem) -> Unit,
+        onIncomingProgress: (String, IncomingFileProgress?) -> Unit = { _, _ -> },
+    ) : this(
+        File(context.cacheDir, "gazedrop_pending"),
+        { file, record -> saveDownload(context, file, record) },
+        selfProvider, onSessionEstablished, onIncomingConsentItem, onIncomingProgress,
+    )
+
     private data class ActiveInboundSession(
         val session: GazeSession,
         val confirmProof: String,
     )
 
     private val sessions = ConcurrentHashMap<String, ActiveInboundSession>()
-    private val pendingFiles = ConcurrentHashMap<String, File>()
+    private data class PendingFile(val file: File, val record: TransferRecord)
+
+    private val staging = IncomingFileStaging(stagingDirectory)
+    private val pendingFiles = ConcurrentHashMap<String, PendingFile>()
+    private val receipts = ConcurrentHashMap<String, TransferRecord>()
+    private data class ExcerptKey(val sessionId: String, val capsuleId: String)
+    private data class ExcerptReceipt(
+        val itemId: String, val senderTokenHash: String?, val retainUntil: Instant, val status: String = "pending_approval",
+    )
+    private val excerptReceipts = mutableMapOf<ExcerptKey, ExcerptReceipt>()
+
     private var serverSocket: ServerSocket? = null
     private var acceptJob: Job? = null
 
     val boundPort: Int?
         get() = serverSocket?.localPort?.takeIf { it > 0 }
 
-    fun start(scope: CoroutineScope, preferredPort: Int = 9498): Int? {
+    fun start(scope: CoroutineScope, preferredPort: Int = 9498, bindAddress: InetAddress? = null): Int? {
         stop()
         val socket = runCatching {
             ServerSocket().apply {
                 reuseAddress = true
-                bind(InetSocketAddress(preferredPort))
+                bind(InetSocketAddress(bindAddress, preferredPort))
             }
         }.getOrElse {
             runCatching {
                 ServerSocket().apply {
                     reuseAddress = true
-                    bind(InetSocketAddress(0))
+                    bind(InetSocketAddress(bindAddress, 0))
                 }
             }.getOrNull()
         } ?: return null
@@ -75,7 +108,10 @@ class LocalPeerReceiverServer(
         acceptJob = scope.launch(Dispatchers.IO) {
             while (isActive && !socket.isClosed) {
                 val client = runCatching { socket.accept() }.getOrNull() ?: break
-                launch(Dispatchers.IO) { handleClient(client) }
+                launch(Dispatchers.IO) {
+                    // A disconnected socket or malformed request must not cancel the listener.
+                    runCatching { handleClient(client) }
+                }
             }
         }
         return socket.localPort
@@ -88,23 +124,22 @@ class LocalPeerReceiverServer(
         serverSocket = null
     }
 
+    @Synchronized
     fun approveLocalFile(itemId: String): String? {
-        val staged = pendingFiles.remove(itemId) ?: return null
-        val targetDir = File(
-            context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir,
-            "GazeDrop",
-        ).apply { mkdirs() }
-        val cleanName = staged.name.substringAfter('_', staged.name)
-        val dest = File(targetDir, cleanName)
-        return runCatching {
-            staged.copyTo(dest, overwrite = true)
-            staged.delete()
-            dest.absolutePath
-        }.getOrNull()
+        val pending = pendingFiles[itemId] ?: return null
+        // Keep the staging entry until publishing succeeds so the same request can be retried.
+        val location = runCatching { publishDownload(pending.file, pending.record) }.getOrNull() ?: return null
+        pendingFiles.remove(itemId)
+        staging.discard(pending.file)
+        receipts.computeIfPresent(itemId) { _, previous -> previous.copy(status = "completed", recipientDecision = "saved") }
+        return location
     }
 
+    @Synchronized
     fun rejectLocalFile(itemId: String) {
-        pendingFiles.remove(itemId)?.delete()
+        val pending = pendingFiles.remove(itemId) ?: return
+        staging.discard(pending.file)
+        receipts.computeIfPresent(itemId) { _, previous -> previous.copy(status = "rejected", recipientDecision = "rejected") }
     }
 
     private fun handleClient(socket: Socket) {
@@ -119,16 +154,26 @@ class LocalPeerReceiverServer(
             val method = parts[0].uppercase()
             val path = parts[1].substringBefore('?')
 
+            pruneExpiredSessions()
             val headers = LinkedHashMap<String, String>()
+            var headerCount = 0
             while (true) {
                 val line = readAsciiLine(input) ?: break
                 if (line.isEmpty()) break
+                if (++headerCount > 96) return writeJsonResponse(output, 400, """{"error":"invalid_headers"}""")
                 val colon = line.indexOf(':')
                 if (colon > 0) {
-                    headers[line.substring(0, colon).trim().lowercase()] = line.substring(colon + 1).trim()
+                    val key = line.substring(0, colon).trim().lowercase()
+                    if (key in setOf("authorization", "content-length", "x-gazedrop-session", "x-gazedrop-capsule-id") && key in headers) {
+                        return writeJsonResponse(output, 400, """{"error":"repeated_header"}""")
+                    }
+                    headers[key] = line.substring(colon + 1).trim()
                 }
             }
-            val contentLength = headers["content-length"]?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+            val contentLength = headers["content-length"]?.toLongOrNull() ?: -1L
+            if (method == "POST" && (contentLength < 0 || headers.containsKey("transfer-encoding"))) {
+                return writeJsonResponse(output, 411, """{"error":"content_length_required"}""")
+            }
 
             when {
                 method == "GET" && (path == "/api/v1/health" || path == "/api/v1/self") -> {
@@ -146,9 +191,44 @@ class LocalPeerReceiverServer(
                     handleHandshakeConfirm(bodyBytes, output)
                 }
 
-                method == "POST" && path == "/api/v1/capsules/receive" -> {
-                    val bodyBytes = readFixedBytes(input, contentLength.coerceAtMost(2 * 1024 * 1024L))
-                    handleReceiveCapsule(headers, bodyBytes, output)
+                method == "POST" && parts[1] == "/api/v1/capsules/text-excerpt" -> {
+                    val session = authenticatedSession(headers["x-gazedrop-session"].orEmpty(), headers)
+                        ?: return writeJsonResponse(output, 403, """{"error":"invalid_session_token"}""")
+                    if (headers["content-type"]?.substringBefore(';')?.trim()?.lowercase() != "application/json") {
+                        return writeJsonResponse(output, 415, """{"error":"json_required"}""")
+                    }
+                    if (contentLength !in 1L..GazeDropJsonCodec.excerptEnvelopeBytes.toLong()) {
+                        return writeJsonResponse(output, 413, """{"error":"excerpt_size"}""")
+                    }
+                    val capsule = runCatching {
+                        GazeDropJsonCodec.decodeManualExcerpt(
+                            GazeDropJsonCodec.excerptObject(readFixedBytes(input, contentLength)), session.sessionId,
+                        )
+                    }.getOrNull() ?: return writeJsonResponse(output, 400, """{"error":"invalid_excerpt"}""")
+                    receiveExcerpt(session, capsule, output)
+                }
+
+                method == "GET" && parts[1] == path && path.startsWith("/api/v1/capsules/") && path.endsWith("/receipt") -> {
+                    val id = path.removePrefix("/api/v1/capsules/").removeSuffix("/receipt")
+                    val session = authenticatedSession(headers["x-gazedrop-session"].orEmpty(), headers)
+                        ?: return writeJsonResponse(output, 403, """{"error":"invalid_session_token"}""")
+                    val capsuleId = headers["x-gazedrop-capsule-id"].orEmpty()
+                    val key = ExcerptKey(session.sessionId, capsuleId)
+                    val receipt = synchronized(excerptReceipts) { excerptReceipts[key] }
+                    if (!GazeDropJsonCodec.excerptInboxId.matches(id) || !GazeDropJsonCodec.isExcerptId(capsuleId) ||
+                        receipt == null || receipt.itemId != id || receipt.senderTokenHash == null ||
+                        !constantTimeEquals(receipt.senderTokenHash, tokenDigest(session))
+                    ) return writeJsonResponse(output, 404, """{"error":"receipt_not_found"}""")
+                    writeExcerptReceipt(output, key, receipt, 200)
+                }
+
+                method == "GET" && path.startsWith("/api/v1/transfers/") && path.endsWith("/receipt") -> {
+                    val itemId = path.removePrefix("/api/v1/transfers/").removeSuffix("/receipt")
+                    val session = authenticatedSession(headers["x-gazedrop-session"].orEmpty(), headers)
+                        ?: return writeJsonResponse(output, 403, """{"error":"invalid_session_token"}""")
+                    val receipt = receipts[itemId]?.takeIf { it.sessionId == session.sessionId }
+                        ?: return writeJsonResponse(output, 404, """{"error":"receipt_not_found"}""")
+                    writeReceipt(output, receipt)
                 }
 
                 method == "POST" && path == "/api/v1/transfers/upload" -> {
@@ -194,7 +274,7 @@ class LocalPeerReceiverServer(
             )
         }.getOrNull() ?: return writeJsonResponse(output, 400, """{"error":"ecdh_failed"}""")
 
-        val now = Instant.now()
+        val now = clock()
         val expiresAt = now.plusSeconds(ttlSec.toLong()).toString()
         val self = selfProvider()
 
@@ -212,7 +292,12 @@ class LocalPeerReceiverServer(
             expiresAt = expiresAt,
             sessionToken = derived.sessionToken,
         )
-        sessions[sessionId] = ActiveInboundSession(gazeSession, derived.confirmProof)
+        if (initPeerId.isBlank()) {
+            return writeJsonResponse(output, 400, """{"error":"invalid_peer"}""")
+        }
+        if (sessions.putIfAbsent(sessionId, ActiveInboundSession(gazeSession, derived.confirmProof)) != null) {
+            return writeJsonResponse(output, 409, """{"error":"session_already_exists"}""")
+        }
 
         val respJson = buildJsonObject {
             put("session_id", sessionId)
@@ -238,14 +323,19 @@ class LocalPeerReceiverServer(
 
         val sessionId = reqObj["session_id"]?.jsonPrimitive?.content.orEmpty()
         val proof = reqObj["proof"]?.jsonPrimitive?.content.orEmpty()
-        val active = sessions[sessionId] ?: return writeJsonResponse(output, 404, """{"error":"session_not_found"}""")
+        val active = sessions[sessionId]?.takeIf { isCurrent(it.session) }
+            ?: return writeJsonResponse(output, 404, """{"error":"session_not_found"}""")
 
         if (!constantTimeEquals(active.confirmProof, proof)) {
             return writeJsonResponse(output, 403, """{"error":"invalid_proof"}""")
         }
         val locked = active.session.copy(status = "locked")
-        sessions[sessionId] = active.copy(session = locked)
-        onSessionEstablished(locked)
+        if (active.session.status != "locked") {
+            if (!sessions.replace(sessionId, active, active.copy(session = locked))) {
+                return writeJsonResponse(output, 409, """{"error":"pairing_changed"}""")
+            }
+            onSessionEstablished(locked)
+        }
 
         val respJson = buildJsonObject {
             put("session_id", locked.sessionId)
@@ -256,37 +346,60 @@ class LocalPeerReceiverServer(
         writeJsonResponse(output, 200, respJson)
     }
 
-    private fun handleReceiveCapsule(headers: Map<String, String>, bodyBytes: ByteArray, output: OutputStream) {
-        val reqObj = runCatching {
-            GazeDropJsonCodec.json.parseToJsonElement(bodyBytes.toString(Charsets.UTF_8)).jsonObject
-        }.getOrNull() ?: return writeJsonResponse(output, 400, """{"error":"invalid_json"}""")
+    /** A failed private save leaves the receipt pending so the owner can retry. */
+    fun recordExcerptDecision(
+        itemId: String,
+        capsuleId: String,
+        saved: Boolean,
+        beforeCommit: () -> Unit = {},
+    ): Boolean = synchronized(excerptReceipts) {
+        pruneExcerptReceipts()
+        val entry = excerptReceipts.entries.firstOrNull { it.value.itemId == itemId && it.key.capsuleId == capsuleId }
+            ?: return@synchronized false
+        if (entry.value.status != "pending_approval") return@synchronized false
+        beforeCommit()
+        entry.setValue(entry.value.copy(status = if (saved) "saved" else "rejected", retainUntil = clock().plusSeconds(3600)))
+        true
+    }
 
-        val sessionId = headers["x-gazedrop-session"]
-            ?: reqObj["session_id"]?.jsonPrimitive?.content.orEmpty()
-        val session = validateBearerIfSessionExists(sessionId, headers)
-            ?: return writeJsonResponse(output, 403, """{"error":"invalid_session_token"}""")
+    private fun receiveExcerpt(session: GazeSession, capsule: ContextCapsule, output: OutputStream) {
+        val key = ExcerptKey(session.sessionId, capsule.id)
+        val receipt = synchronized(excerptReceipts) {
+            if (key in excerptReceipts) return writeJsonResponse(output, 409, """{"error":"duplicate_excerpt"}""")
+            if (excerptReceipts.size >= 256 || excerptReceipts.values.count { it.status == "pending_approval" } >= 64) {
+                return writeJsonResponse(output, 429, """{"error":"inbox_full"}""")
+            }
+            val pending = ExcerptReceipt("hd-${UUID.randomUUID()}", tokenDigest(session), clock().plusSeconds(24 * 3600L))
+            val item = InboxItem(
+                id = pending.itemId, kind = "text_excerpt", status = pending.status,
+                capsuleId = capsule.id, sessionId = session.sessionId, sigil = session.sigil,
+                sigilSymbols = session.sigilSymbols, sigilNames = session.sigilNames,
+                sender = CapsuleSender(peerId = session.peerId, displayName = session.peerName, deviceKind = session.peerKind),
+                capsule = capsule, receivedAt = Instant.now().toString(), isLocalHeadsetInbox = true,
+            )
+            excerptReceipts[key] = pending
+            try {
+                onIncomingConsentItem(item)
+            } catch (_: Exception) {
+                excerptReceipts.remove(key)
+                return writeJsonResponse(output, 500, """{"error":"inbox_unavailable"}""")
+            }
+            pending
+        }
+        writeExcerptReceipt(output, key, receipt, 202)
+    }
 
-        val capsuleObj = reqObj["capsule"]?.jsonObject ?: reqObj
-        val capsule = GazeDropJsonCodec.parseContextCapsule(capsuleObj)
-        val itemId = "hd-${UUID.randomUUID().toString().take(10)}"
-        val item = InboxItem(
-            id = itemId,
-            kind = "capsule",
-            status = "pending_approval",
-            sessionId = sessionId,
-            sigil = session.sigil.ifBlank { capsule.sender.sigil },
-            sigilSymbols = session.sigilSymbols.ifEmpty { capsule.sender.sigil.split(' ').filter { it.isNotBlank() } },
-            sender = capsule.sender.copy(
-                peerId = capsule.sender.peerId.ifBlank { session.peerId },
-                displayName = capsule.sender.displayName.ifBlank { session.peerName },
-                sigil = session.sigil.ifBlank { capsule.sender.sigil },
-            ),
-            capsule = capsule,
-            receivedAt = Instant.now().toString(),
-            isLocalHeadsetInbox = true,
-        )
-        onIncomingConsentItem(item)
-        writeJsonResponse(output, 200, """{"id":"$itemId","status":"pending_approval","sigil":"${item.sigil}"}""")
+    private fun tokenDigest(session: GazeSession): String = X25519CyberSigil.sha256Hex(session.sessionToken.toByteArray(Charsets.UTF_8))
+
+    private fun writeExcerptReceipt(output: OutputStream, key: ExcerptKey, receipt: ExcerptReceipt, code: Int) {
+        val body = buildJsonObject {
+            put("id", receipt.itemId)
+            put("kind", "capsule")
+            put("session_id", key.sessionId)
+            put("capsule_id", key.capsuleId)
+            put("status", receipt.status)
+        }
+        writeJsonResponse(output, code, body.toString())
     }
 
     private fun handleReceiveUpload(
@@ -296,59 +409,57 @@ class LocalPeerReceiverServer(
         output: OutputStream,
     ) {
         val sessionId = headers["x-gazedrop-session"].orEmpty()
-        val session = validateBearerIfSessionExists(sessionId, headers)
+        val session = authenticatedSession(sessionId, headers)
             ?: return writeJsonResponse(output, 403, """{"error":"invalid_session_token"}""")
 
-        val rawName = headers["x-gazedrop-filename"].orEmpty().ifBlank { "beam-${System.currentTimeMillis()}.bin" }
-        val safeName = rawName.replace(Regex("""[^A-Za-z0-9._\-\u4E00-\u9FFF]"""), "_").take(96)
+        val safeName = FileTransferWire.receivedName(headers["x-gazedrop-filename-utf8"], headers["x-gazedrop-filename"])
         val mime = headers["x-gazedrop-mime"].orEmpty().ifBlank { "application/octet-stream" }
-        val kind = headers["x-gazedrop-kind"].orEmpty().ifBlank { "file" }
-        val expectedSha = headers["x-gazedrop-sha256"].orEmpty().lowercase()
-        val senderId = headers["x-gazedrop-sender-id"].orEmpty().ifBlank { session.peerId }
-        val senderName = headers["x-gazedrop-sender-name"].orEmpty().ifBlank { session.peerName.ifBlank { "LAN Peer" } }
-
-        val stageDir = File(context.cacheDir, "gazedrop_pending").apply { mkdirs() }
-        val itemId = "hdf-${UUID.randomUUID().toString().take(10)}"
-        val stagedFile = File(stageDir, "${itemId}_$safeName")
-
-        val digest = java.security.MessageDigest.getInstance("SHA-256")
-        var written = 0L
-        stagedFile.outputStream().use { out ->
-            val buf = ByteArray(64 * 1024)
-            var remaining = contentLength
-            while (remaining > 0L) {
-                val toRead = minOf(buf.size.toLong(), remaining).toInt()
-                val n = input.read(buf, 0, toRead)
-                if (n <= 0) break
-                out.write(buf, 0, n)
-                digest.update(buf, 0, n)
-                written += n
-                remaining -= n
-            }
+        val kind = headers["x-gazedrop-kind"]?.takeIf { it in setOf("image", "clipboard") } ?: "file"
+        val expectedSha = headers["x-gazedrop-sha256"].orEmpty()
+        val declaredSize = headers["x-gazedrop-size"]
+        if (contentLength > (2L shl 30) ||
+            (declaredSize != null && declaredSize.toLongOrNull() != contentLength)
+        ) return writeJsonResponse(output, 400, """{"error":"invalid_file_size"}""")
+        if (!FileTransferWire.sha256Pattern.matches(expectedSha)) {
+            return writeJsonResponse(output, 400, """{"error":"sha256_required"}""")
         }
-        val actualSha = with(X25519CyberSigil) { digest.digest().toHexLower() }
-        val verified = expectedSha.isBlank() || expectedSha == actualSha
-        if (!verified) {
-            stagedFile.delete()
+
+        val itemId = "hdf-${UUID.randomUUID()}"
+        val stagedFile = runCatching { staging.reserve(contentLength) }.getOrNull()
+            ?: return writeJsonResponse(output, 507, """{"error":"pending_storage_full"}""")
+        val progress = IncomingFileProgress(itemId, sessionId, safeName, mime, session.peerName, 0, contentLength)
+        val actualSha = try {
+            stagedFile.outputStream().use { file ->
+                FileTransferWire.copyAndHash(input, file, contentLength) { count ->
+                    onIncomingProgress(itemId, progress.copy(bytesReceived = count))
+                }
+            }
+        } catch (err: IOException) {
+            staging.discard(stagedFile)
+            return writeJsonResponse(output, 400, """{"error":"incomplete_upload"}""")
+        } finally {
+            onIncomingProgress(itemId, null)
+        }
+        if (!actualSha.equals(expectedSha, ignoreCase = true)) {
+            staging.discard(stagedFile)
             return writeJsonResponse(output, 400, """{"error":"sha256_mismatch"}""")
         }
 
-        pendingFiles[itemId] = stagedFile
         val transfer = TransferRecord(
             transferId = itemId,
             direction = "receive",
             kind = kind,
-            peerId = senderId,
-            peerName = senderName,
+            peerId = session.peerId,
+            peerName = session.peerName,
             sessionId = sessionId,
             sigil = session.sigil,
             filename = safeName,
             mimeType = mime,
-            bytesSent = written,
-            totalBytes = written,
+            bytesSent = contentLength,
+            totalBytes = contentLength,
             percent = 100.0,
             sha256 = actualSha,
-            sha256Verified = verified,
+            sha256Verified = true,
             status = "pending_approval",
             startedAt = Instant.now().toString(),
             completedAt = Instant.now().toString(),
@@ -360,9 +471,10 @@ class LocalPeerReceiverServer(
             sessionId = sessionId,
             sigil = session.sigil,
             sigilSymbols = session.sigilSymbols,
+            sigilNames = session.sigilNames,
             sender = CapsuleSender(
-                peerId = senderId,
-                displayName = senderName,
+                peerId = session.peerId,
+                displayName = session.peerName,
                 deviceKind = session.peerKind,
                 sigil = session.sigil,
             ),
@@ -370,30 +482,59 @@ class LocalPeerReceiverServer(
             receivedAt = Instant.now().toString(),
             isLocalHeadsetInbox = true,
         )
+        pendingFiles[itemId] = PendingFile(stagedFile, transfer)
+        receipts[itemId] = transfer
         onIncomingConsentItem(item)
-        val respJson = buildJsonObject {
-            put("transfer_id", itemId)
-            put("filename", safeName)
-            put("bytes_sent", written)
-            put("total_bytes", written)
-            put("percent", 100.0)
-            put("sha256", actualSha)
-            put("sha256_verified", verified)
-            put("status", "pending_approval")
-        }.toString()
-        writeJsonResponse(output, 200, respJson)
+        writeReceipt(output, transfer)
     }
 
-    private fun validateBearerIfSessionExists(sessionId: String, headers: Map<String, String>): GazeSession? {
+    private fun writeReceipt(output: OutputStream, record: TransferRecord) {
+        val json = buildJsonObject {
+            put("transfer_id", record.transferId)
+            put("session_id", record.sessionId)
+            put("filename", record.filename)
+            put("bytes_sent", record.bytesSent)
+            put("total_bytes", record.totalBytes)
+            put("percent", record.percent)
+            put("sha256", record.sha256)
+            put("sha256_verified", record.sha256Verified)
+            put("status", record.status)
+            record.recipientDecision?.let { put("recipient_decision", it) }
+        }
+        writeJsonResponse(output, 200, json.toString())
+    }
+
+    private fun isCurrent(session: GazeSession): Boolean =
+        Instant.parse(session.expiresAt).isAfter(clock())
+
+    private fun pruneExpiredSessions() {
+        sessions.forEach { (id, active) ->
+            if (!isCurrent(active.session)) sessions.remove(id, active)
+        }
+        receipts.entries.removeIf { !sessions.containsKey(it.value.sessionId) }
+        synchronized(excerptReceipts) { pruneExcerptReceipts() }
+    }
+
+    // Holds only receipt metadata. User-approved private files have an independent lifetime.
+    private fun pruneExcerptReceipts() {
+        val now = clock()
+        val entries = excerptReceipts.iterator()
+        while (entries.hasNext()) {
+            val entry = entries.next()
+            if (!entry.value.retainUntil.isAfter(now)) entries.remove()
+            else if (entry.value.senderTokenHash != null) {
+                val live = sessions[entry.key.sessionId]?.session
+                if (live == null || !isCurrent(live)) entry.setValue(entry.value.copy(senderTokenHash = null))
+            }
+        }
+    }
+
+    private fun authenticatedSession(sessionId: String, headers: Map<String, String>): GazeSession? {
         if (sessionId.isBlank()) return null
         val active = sessions[sessionId] ?: return null
         if (active.session.status != "locked") return null
 
-        val expiresAt = runCatching { Instant.parse(active.session.expiresAt) }.getOrNull()
-        if (expiresAt != null && Instant.now().isAfter(expiresAt)) {
-            sessions.remove(sessionId)
-            return null
-        }
+        if (!isCurrent(active.session)) return null
 
         val auth = headers["authorization"].orEmpty().trim()
         if (!auth.startsWith("Bearer ", ignoreCase = true)) return null
@@ -405,10 +546,7 @@ class LocalPeerReceiverServer(
     }
 
     private fun constantTimeEquals(a: String, b: String): Boolean {
-        if (a.length != b.length) return false
-        var diff = 0
-        for (i in a.indices) diff = diff or (a[i].code xor b[i].code)
-        return diff == 0
+        return MessageDigest.isEqual(a.toByteArray(Charsets.UTF_8), b.toByteArray(Charsets.UTF_8))
     }
 
     private fun readAsciiLine(input: BufferedInputStream): String? {
@@ -422,6 +560,7 @@ class LocalPeerReceiverServer(
                 val len = if (prev == '\r'.code && raw.isNotEmpty()) raw.size - 1 else raw.size
                 return String(raw, 0, len, Charsets.ISO_8859_1)
             }
+            if (baos.size() >= 8 * 1024) throw IOException("Request header is too long")
             baos.write(b)
             prev = b
         }
@@ -432,18 +571,25 @@ class LocalPeerReceiverServer(
         var offset = 0
         while (offset < out.size) {
             val n = input.read(out, offset, out.size - offset)
-            if (n <= 0) break
+            if (n <= 0) throw EOFException("Incomplete request")
             offset += n
         }
-        return if (offset == out.size) out else out.copyOf(offset)
+        return out
     }
 
     private fun writeJsonResponse(output: OutputStream, statusCode: Int, jsonBody: String) {
         val reason = when (statusCode) {
             200 -> "OK"
+            202 -> "Accepted"
+            409 -> "Conflict"
+            413 -> "Payload Too Large"
+            415 -> "Unsupported Media Type"
+            429 -> "Too Many Requests"
+            500 -> "Internal Server Error"
             400 -> "Bad Request"
             403 -> "Forbidden"
             404 -> "Not Found"
+            507 -> "Insufficient Storage"
             else -> "Error"
         }
         val bytes = jsonBody.toByteArray(Charsets.UTF_8)
@@ -454,5 +600,32 @@ class LocalPeerReceiverServer(
         output.write(header.toByteArray(Charsets.US_ASCII))
         output.write(bytes)
         output.flush()
+    }
+}
+
+private fun saveDownload(context: Context, source: File, record: TransferRecord): String {
+    val resolver = context.contentResolver
+    val values = ContentValues().apply {
+        put(MediaStore.Downloads.DISPLAY_NAME, record.filename)
+        put(MediaStore.Downloads.MIME_TYPE, record.mimeType.substringBefore(';'))
+        put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/GazeDrop/")
+        put(MediaStore.Downloads.IS_PENDING, 1)
+    }
+    // Insert reserves a fresh item and MediaStore chooses a unique filename when one already exists.
+    val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+    val uri = resolver.insert(collection, values) ?: throw IOException("Downloads is unavailable")
+    try {
+        val out = resolver.openOutputStream(uri) ?: throw IOException("Cannot open download")
+        out.use { target ->
+            source.inputStream().use { input ->
+                if (input.copyTo(target) != record.totalBytes) throw IOException("Incomplete save")
+            }
+        }
+        val visible = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
+        if (resolver.update(uri, visible, null, null) != 1) throw IOException("Could not publish download")
+        return uri.toString()
+    } catch (error: Exception) {
+        runCatching { resolver.delete(uri, null, null) }
+        throw error
     }
 }

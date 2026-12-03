@@ -224,8 +224,8 @@ private fun KiroshiRadarAgslApi33(
     val radarShader = remember { RuntimeShader(SophonAgslShaders.RADAR_SWEEP_AGSL) }
     val lockShader = remember { RuntimeShader(SophonAgslShaders.KIROSHI_LOCK_RING_AGSL) }
     val beamShader = remember { RuntimeShader(SophonAgslShaders.SOPHON_BEAM_ARC_AGSL) }
-    val cyan = GazeDropPalette.KiroshiCyan
-    val amber = GazeDropPalette.SophonAmber
+    val cyan = GazeDropPalette.Accent
+    val amber = GazeDropPalette.Secondary
 
     Canvas(modifier = modifier.fillMaxSize()) {
         if (size.width <= 1f || size.height <= 1f) return@Canvas
@@ -282,8 +282,8 @@ private fun KiroshiRadarCanvasFallback(
     beamProgress: Float,
     modifier: Modifier = Modifier,
 ) {
-    val cyan = GazeDropPalette.KiroshiCyan
-    val amber = GazeDropPalette.SophonAmber
+    val cyan = GazeDropPalette.Accent
+    val amber = GazeDropPalette.Secondary
 
     Canvas(modifier = modifier.fillMaxSize()) {
         val center = Offset(size.width * 0.5f, size.height * 0.52f)

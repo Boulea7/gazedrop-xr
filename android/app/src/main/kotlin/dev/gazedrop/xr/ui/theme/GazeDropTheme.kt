@@ -1,66 +1,48 @@
 package dev.gazedrop.xr.ui.theme
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 
-/**
- * Spatial ergonomics & Cyberpunk 2077 Kiroshi / Trisolaran Sophon design tokens:
- * - >= 60dp spatial hit targets
- * - >= 16dp action spacing & >= 24dp destructive action separation
- * - Concentric Cloud Crystal geometry (24dp outer / 16dp inner / 28dp pill)
- */
 object GazeDropTokens {
     val MinHitTarget = 56.dp
-    val PrimaryHitTarget = 60.dp
-    val SpacingSm = 10.dp
-    val SpacingMd = 16.dp
-    val DestructiveGap = 24.dp
-    val OuterRadius = 24.dp
     val InnerRadius = 16.dp
-    val PillRadius = 28.dp
-    val ConsentZOffset = 40.dp
-
-    val TitleSp = 21.sp
-    val HeadingSp = 17.sp
-    val BodySp = 16.sp
-    val MetaSp = 14.sp
+    val OuterRadius = 22.dp
 }
 
 object GazeDropPalette {
-    val WindowGlass = Color(0xC8070D18)
-    val PanelGlass = Color(0xD90B1424)
-    val CardGlass = Color(0xE6101C30)
-    val CardSelected = Color(0xEB132742)
-    val ConsentBackdrop = Color(0x88030812)
-    val ConsentGlass = Color(0xF2091526)
+    val Paper = Color(0xFFFEFEFF)
+    val Inset = Color(0xFFF1F3F5)
+    val Selected = Color(0xFFE5EDF7)
+    val Ink = Color(0xFF18212C)
+    val Secondary = Color(0xFF4C5967)
+    val Line = Color(0xFFDBDFE4)
+    val Accent = Color(0xFF205B89)
+    val Error = Color(0xFF913C32)
 
-    val KiroshiCyan = Color(0xFF00F0FF)
-    val KiroshiCyanDim = Color(0x6600F0FF)
-    val SophonAmber = Color(0xFFFFB300)
-    val SophonAmberDim = Color(0x66FFB300)
-    val SignalEmerald = Color(0xFF2EE59D)
-    val AlertCrimson = Color(0xFFFF4D6D)
-    val HoloViolet = Color(0xFF9D7BFF)
+    val ToolbarGlass = Brush.linearGradient(listOf(Color(0xFAFFFFFF), Color(0xE8F3F6F9), Color(0xDEDCE5ED)))
+    val Glass = Brush.linearGradient(listOf(Color.White, Color(0xFFF9FBFC), Color(0xFFEBF0F4)))
+    val Well = Brush.linearGradient(listOf(Color(0xFFE5ECF1), Color(0xFFF2F5F7), Color(0xFFF8FAFB)))
+    val SelectedGlass = Brush.linearGradient(listOf(Color(0xFFF2F9FF), Color(0xFFDCEAF4)))
+    val PrimaryGlass = Brush.linearGradient(listOf(Color(0xFF3C627C), Color(0xFF21435D), Color(0xFF15374F)))
+    val GlassEdge = Brush.linearGradient(0.0f to Color.White, 0.3f to Color(0xD6FFFFFF),
+        0.64f to Color(0x35ACB9C5), 1.0f to Color(0x838F9EAA))
+    val PrimaryEdge = Brush.linearGradient(listOf(Color(0xFF809DAD), Color(0xFF3C627C), Color(0xFF223F53)))
+}
 
-    val BorderSubtle = Color(0x3800F0FF)
-    val BorderBright = Color(0xAA00F0FF)
-    val BorderAmber = Color(0xB8FFB300)
-
-    val TextPrimary = Color(0xFFF3F8FF)
-    val TextSecondary = Color(0xFFA7C0D9)
-    val TextMuted = Color(0xFF6F8AA6)
-    val TextOnAccent = Color(0xFF06101D)
-
-    fun parseHexOrDefault(hex: String?, fallback: Color = KiroshiCyan): Color {
-        if (hex.isNullOrBlank()) return fallback
-        val clean = hex.trim().removePrefix("#")
-        return runCatching {
-            when (clean.length) {
-                6 -> Color((0xFF000000L or clean.toLong(16)).toInt())
-                8 -> Color(clean.toLong(16).toInt())
-                else -> fallback
-            }
-        }.getOrDefault(fallback)
-    }
+internal fun Modifier.glassSurface(
+    shape: Shape,
+    fill: Brush = GazeDropPalette.Glass,
+    edge: Brush = GazeDropPalette.GlassEdge,
+    lift: Dp = 0.dp,
+): Modifier {
+    val surface = if (lift > 0.dp) shadow(lift, shape, clip = false) else this
+    return surface.clip(shape).background(fill).border(1.dp, edge, shape)
 }

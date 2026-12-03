@@ -1,267 +1,90 @@
 # GazeDrop XR
 
-> **「不戴 PICO Space Pro 的是面壁者，戴上 Space Pro 的是三体人。」**  
-> ***"Without PICO Space Pro, you're a Wallfacer. Put on Space Pro, and you're a Trisolaran."***
+用 PICO Space Pro 和附近的电脑或另一台头显互传文件。发送方在自己的设备上选择文件，接收方核对配对码后决定是否保存。截图、文档和已有的 `.agctx.json` 上下文文件都可以通过系统文件选择器发送。
 
-**Kiroshi Gaze-Lock LAN AirDrop & Trisolaran AI Agent Context Telepathy for PICO Space Pro (PICO OS 6 Spatial Compose + WebSpatial React 2.0 + Go Daemon & MCP)**  
-**面向 PICO Space Pro（PICO OS 6 原生空间应用 + WebSpatial 2.0 + Go 守护进程与 MCP）的眼神锁定局域网隔空投送与 AI Agent 上下文意念互通引擎**
+## 传输演示
 
-[![MIT License](https://img.shields.io/badge/License-MIT-00f0ff.svg)](LICENSE)
-[![PICO OS 6](https://img.shields.io/badge/PICO%20OS%206-Spatial%20Compose%206.3.4-f59e0b.svg)](#pico-os-6-spatial-architecture)
-[![WebSpatial 2.0](https://img.shields.io/badge/WebSpatial-React%202.0-38bdf8.svg)](#quickstart-mac--pico-space-pro)
-[![Go Daemon & MCP](https://img.shields.io/badge/gazedropd-Go%20%2B%20MCP-10b981.svg)](#agent-skill--mcp-integration)
-[![PXRC-Package-R1001](https://img.shields.io/badge/PXRC--R1001-3--Layer%201024px%20Icon-22c55e.svg)](android/app/src/main/res/drawable/)
-[![Android 16 16KB ELF](https://img.shields.io/badge/Android%2016-arm64--v8a%20%7C%2016KB%20ELF-6366f1.svg)](android/app/build.gradle.kts)
-[![PICO Space Program 2026](https://img.shields.io/badge/PICO%20Space%20Program-2026%20Ready-ec4899.svg)](docs/CONTEST_SUBMISSION_KIT.md)
+进度条显示当前文件实际传输的字节数。下面的截图和实录来自使用旧版瞄准图标的 `64842fc`。截图记录了两个隔离的本地伴侣传送 21.3 MB 公开测试照片时的进度。[照片来源为美国国家公园管理局](https://npgallery.nps.gov/AssetDetail/F44FF828-155D-4519-3E8CDA6F43338416)
 
-[English](#english) | [中文说明](#中文说明) | [Protocol Spec](docs/PROTOCOL.md) | [Vibe Lab 参赛提审包](docs/CONTEST_SUBMISSION_KIT.md) | [Agent Skill](skills/gazedrop/SKILL.md)
+![发送沙丘照片，已发送 7.4 MB，进度为 34%](docs/media/transfer-progress.png)
 
----
+另一段 7.6 秒实录展示了 14.9 MB 测试文件的传送、送达和保存回执。两个桌面伴侣经本机回环连接，接收方点击保存后，落盘文件与源文件的 SHA-256 一致。[播放传输演示](https://github.com/user-attachments/assets/be9afbbd-8eff-472c-ba15-baa624133d00)
 
-## Real On-Headset VR / MR Demo · 实机空间演示
+## 在头显上使用
 
-<!-- VR_DEMO_SHOWCASE_START -->
-> **Real PICO Space Pro (`B3110` / PICO OS 6) spatial captures & interactive `1920×1080 @ 30fps` VR demo video (privacy-scrubbed)** — download the full H.264 showcase MP4, Release/Debug APKs, `gazedropd` daemon binaries, and Vibe Lab posters from [**GitHub Release `v0.1.0`**](https://github.com/Boulea7/gazedrop-xr/releases/tag/v0.1.0).  
-> **PICO Space Pro 真实头显交互实录（已严格隐私脱敏）** — 完整高清实机 MP4、APK 与 `gazedropd` 守护进程请前往 [**GitHub Release `v0.1.0`**](https://github.com/Boulea7/gazedrop-xr/releases/tag/v0.1.0) 下载！
+1. 点击 **选择文件**，可以先预览所选照片。在附近设备列表中选择接收方，点击 **与此设备配对**。两台设备应连接到同一受信任的局域网，或通过已授权的调试隧道连接。
+2. 在另一台设备的 GazeDrop 查看配对码。核对两边的符号和顺序后，在发送端点击 **配对码一致**。
+3. 检查文件名、大小和接收方，点击带有接收设备名称的发送按钮。头显显示传输进度。
+4. 接收方打开 **收件箱**，检查发送设备、文件名、大小和配对码，选择 **接受并保存** 或 **拒绝**。接受的普通文件保存在 `Downloads/GazeDrop`。使用系统文件管理器即可打开。
+5. **传输记录**显示本次运行中已送达、已保存及已拒绝的文件。旧版对端仅返回送达回执时，最终保存状态未知。等待接收的文件应在关闭应用前处理。
 
-![GazeDrop XR — PICO Space Pro Real On-Headset VR Interactive Preview](docs/media/gazedrop-xr-preview.webp)
+也可以在系统文件或相册中选中一份文件，点 **分享 → GazeDrop**。文件会出现在发送页，可预览支持的图片。选择接收设备、核对配对码并点击发送后才会开始传输。
 
-| X25519 对视锁与智子光弧 · Gaze-Lock & Neon Sophon Arc | `+40dp Z` 三体全息同意门禁 · Floating Holographic Consent Gate |
-| :---: | :---: |
-| ![GazeDrop XR X25519 Gaze-Lock and Sophon Arc](docs/media/gazedrop-xr-locked-poster.png) | ![GazeDrop XR +40dp Z Holographic Consent Gate](docs/media/gazedrop-xr-poster.png) |
-| Kiroshi 局域网光学雷达自动发现本机 AI Agent、1.0s 对视触发 X25519 零信任四符文与智子能量弧 | 接收端浮出 `+40dp Z` 物理悬浮确认门，明确展示仓库 Diff 与意图，零静默执行 |
+分享一段会话摘录或交接说明时，在头显发送页点 **分享摘录**，也可以在其他应用中选中文字后共享给 GazeDrop。预览显示接收方将看到的全文，最多 4 KiB，识别到的疑似密钥会在预览中遮盖。核对文字、接收方和配对码后，再点带设备名的发送按钮。旧版接收端需要先升级才能接收文字摘录。
 
-> **PICO Vibe Lab / Space Program 2026 提审素材**：宽幅海报 [`android/assets/banner-wide-2560x1440.png`](android/assets/banner-wide-2560x1440.png)（`2560×1440`）、方形海报 [`android/assets/banner-square-1024x1024.png`](android/assets/banner-square-1024x1024.png)（`1024×1024`）、`<3 min` 路演分镜与评审映射见 [`docs/CONTEST_SUBMISSION_KIT.md`](docs/CONTEST_SUBMISSION_KIT.md)。
-<!-- VR_DEMO_SHOWCASE_END -->
+接收方可以展开阅读并选择保存或拒绝。接受的摘录以 UTF-8 纯文本保存。头显在 **收件箱 → 已存摘录** 里可以重读和复制，重开应用后仍可查看。Mac 默认放在 `~/.gazedrop/inbox/`，可在 Finder 按 **⌘⇧G** 打开这个目录。待确认的文字摘录保存在当前收件进程中，请在退出前处理。发送方只有在原配对仍有效并取得对应决定后，才显示已保存或已拒绝。
 
----
+默认语言为中文。顶部的 **English** 可切换语言，选择会保留。
 
-<a id="english"></a>
+在 PICO 的 **空间视图 → 空间选设备** 中，可以给已核对配对码的接收设备标记实际位置。把右手柄放到设备旁，按提示用 A 键标记。完成系统眼动校准后，选择 **核对注视位置**，看向光点并按 A 键。之后可以注视已标记的位置再按 A 键选中接收方，最后仍要在发送页按下带设备名的发送按钮。位置不可用、眼动权限未授予或标记过于接近时，可以直接 **按名称选择**。
+
+如果文件已经完整到达新版 Mac 伴侣，重启后可以回到 **收件箱**，按原来的配对码决定保存或拒绝。Mac 自接收起保留待收文件和决定记录 24 小时，超过时限会清理尚未保存的文件。已经保存到 **下载/GazeDrop** 的文件由你管理。
+
+原发送设备在本次配对有效期内可以查回该文件的决定。配对已经过期，或发送端的伴侣服务已退出时，请先向接收方核对是否已保存，再决定是否重新发送。
+
+## 连接 Mac 与 PICO
+
+在电脑的仓库根目录构建网页和配套服务。以下命令用于通过已授权的 USB 或无线调试隧道连接头显。
+
+```sh
+make build-daemon
+(cd web && npm ci && npm run build)
+./daemon/bin/gazedropd --listen 127.0.0.1:9499 --peer-id my-gazedrop-mac --no-mdns --no-agent-scan --web-dir "$PWD/web/dist"
+```
+
+在 Mac 打开 [本机网页伴侣](http://127.0.0.1:9499/)。网页、连接状态和传输记录使用这一个端口。开发时也可在 `web` 目录运行 `npm run dev`，通过终端显示的地址访问，由 Vite 转发到本机 9499 服务。
+
+另开终端，启动只处理配对和文件请求的头显入口。Mac 网页上的收件决定仍由本机操作。
+
+```sh
+./daemon/bin/gazedropd --listen 127.0.0.1:24997 --peer-forward 127.0.0.1:9499
+```
+
+在仓库根目录构建调试包。安装时用 `adb devices -l` 确认目标，再将命令中的 `SERIAL` 替换为对应的 USB 或无线序列号。以下命令让头显通过专用入口找到这台电脑。
+
+```sh
+(cd android && ./gradlew assembleDebug)
+adb -s SERIAL install -r android/app/build/outputs/apk/debug/app-debug.apk
+adb -s SERIAL reverse --no-rebind tcp:9499 tcp:24997
+adb -s SERIAL shell am start -n dev.gazedrop.xr/.platform.LaunchActivity
+```
+
+只使用 USB 隧道时，先运行 `adb -s SERIAL forward --no-rebind tcp:24998 tcp:9498`，在所选头显上打开 GazeDrop，再从仓库根目录运行以下命令，需要 `curl` 和 `jq`。它每 30 秒向 Mac 登记同一台头显，短暂断线时每 5 秒重试。遇到另一台设备会立即停止，连续四次失败也会退出。保持终端运行，在 Mac 网页点选头显并核对双方的配对码。按 Ctrl-C 可停止，登记会在最后一次成功后的 90 秒到期。
+
+```sh
+./scripts/renew-usb-peer.sh
+```
+
+调试包和发布包均支持同一受信任局域网的 mDNS 设备或回环隧道。客户端在连接前校验私有目标地址，传输期间固定该地址。传输协议 v1 使用 HTTP、临时 X25519 配对和 SHA-256 文件校验。需要链路加密时，请使用已加密的可信隧道。
+
+在同一受信任局域网双向使用时，可把监听地址改为 `:9499` 并移除 `--no-mdns`。在两台设备打开 GazeDrop 后，从附近设备列表选择对方。Mac 上的网页仍由本机浏览器打开。
+
+要在另一端口并行运行独立伴侣，请指定固定的 `--peer-id`，并为 `--downloads-dir`、`--inbox-dir` 和 `--staging-dir` 选择独立目录。在头显建立对应调试转发后，打开 `gazedrop://beam?peer=PEER_ID&host=127.0.0.1&port=PORT`，其中 `PEER_ID` 来自该伴侣的 `/api/v1/self`。点击配对、核对符号后可选择 **记住本机连接**。下次从启动器打开时，这台电脑会出现在设备列表中，发送前仍要重新配对。**忘记本机连接**可移除记录。
 
 ## English
 
-**GazeDrop XR** turns eye contact and spatial focus on a local network into an instant, cryptographically verified bridge for both **files** and **AI Agent Context Capsules** — with zero cloud relays and zero silent execution.
+GazeDrop shares files between a PICO Space Pro and another headset or computer. Start the desktop companion and the headset app, select the receiving device and pair. Compare the pairing code on both displays, choose your file, and send. The receiver reviews the request in **Inbox**, then accepts or declines. Accepted files appear in **Downloads/GazeDrop**.
 
-Two people wearing **PICO Space Pro** (or glancing toward a colleague's Mac/workstation on the same LAN) lock onto each other via a **1.0s Kiroshi Gaze-Lock Ring**, verify a matching **4-symbol Cyber-Sigil (`◈ ⬡ △ ⌘`)** derived from ephemeral X25519 ECDH, and pinch-beam a screenshot, build artifact, or structured **Agent Context Capsule (`.agctx.json`)**. On the receiving headset, a floating **`+40dp Z` Holographic Consent Gate** rises forward so the recipient can inspect the sender, sigil, Git diff summary, and prompt intent before choosing **Save**, **Dispatch to My Agent**, or **Reject**.
+**Transfers** shows when a file arrives and when its recipient saves or declines it. A Mac receiver keeps complete, verified incoming files and their decisions for 24 hours across companion restarts. The original sender can check that file's receipt until its pairing expires. Restarting the sending service clears its outgoing history. The desktop command-line tools can also prepare context files for manual sharing.
 
-### Signature Experience
+## 应用图标
 
-1. **Kiroshi / Sophon LAN Peer Radar (`1240×760dp` Translucent Cyber-Glass)**
-   - Automatically discovers real LAN peers via mDNS (`_gazedrop._tcp.local.`) **and** the local Mac companion daemon (`127.0.0.1:9499` over wireless `adb reverse`).
-   - Displays each peer's live avatar halo, device kind (`pico-space-pro` / `mac` / `linux` / `windows`), active Git repo/branch basename, and live detected AI Agent badges (`Claude Code`, `Codex`, `Antigravity`, `OpenLark`, `Persona`, `Buffin`).
-2. **Look-to-Lock / Mutual Gaze Pairing ("对视一下，意念互通")**
-   - Full Space MR Stage (`GazeDropSophonStage`) + Shared Space Radar Lock.
-   - Gaze-dwell (1.0s Kiroshi Lock Ring) or tap triggers an ephemeral **X25519 ECDH** handshake and renders an identical **4-symbol Cyber-Sigil (`◈ ⬡ △ ⌘`)** on both ends for instant visual MITM verification.
-3. **High-Speed LAN File, Screenshot & Context Capsule Beam**
-   - Pick any local file, screenshot (`/sdcard/Pictures/`), clipboard image, or live workspace Context Capsule and pinch-beam it across a glowing **neon Sophon data-stream arc**.
-   - Streams chunked payloads over LAN HTTP/WS with live MB/s throughput, **SHA-256 verification**, auto-save into `~/Downloads/GazeDrop/`, and native macOS notifications.
-4. **Floating `+40dp Z` Holographic Consent Gate (Trisolaran Telepathy)**
-   - Inbound files and `.agctx.json` Context Capsules NEVER auto-execute.
-   - A translucent cyan/amber Holographic Consent Card elevates `+40dp` in Z-space showing sender identity, Cyber-Sigil, repo/diff stat, key files, and `prompt_intent` with explicit **`[Save File/Context]`**, **`[Dispatch to My Agent]`**, and **`[Reject]`** controls.
-5. **Kiroshi Optical World & Object Scanner ("歧路司万物扫描")**
-   - Aim your gaze or 6DoF Space Controller at any physical object, screen, device label, or QR code to capture an FOV frame (`POST /api/v1/scan/analyze`).
-   - Floats a translucent Kiroshi Dossier card (entity name, specs, detected text, background summary) powered by local **Ollama / MLX VLM**, configured Vision APIs, or honest local EXIF/QR inspection (zero fabricated scans), with 1-pinch beaming to a locked peer or your own AI Agent.
-6. **1-Command Agent Skill & Built-in MCP Server (`gazedrop mcp`)**
-   - Any **Claude Code**, **Codex**, or **Antigravity** session can list peers, beam files, pack redacted Context Capsules (`gazedrop pack`), analyze optical scans (`gazedrop_scan_analyze`), and handle consent-gated dispatches directly via stdio MCP.
-7. **Seamless Ecosystem Handoff**
-   - Handles `gazedrop://beam?peer=...` deep links from [**NetSight MR**](https://github.com/Boulea7/netsight-mr) and integrates with [**pico-space-pro-kit**](https://github.com/Boulea7/pico-space-pro-kit) (`spacepro gazedrop`).
+GazeDrop 的原创图标“收件槽”是一张正滑入浅蓝色槽口的文件。PICO 启动器将底板、文件和槽面分成三层，网页标签、已安装的网页伴侣与 Android 启动器沿用同一图形。[新旧图标对照](https://github.com/user-attachments/assets/fd9e2b2e-1b42-44eb-88e5-02ea028a1860) · [可编辑 SVG](brand/gazedrop.svg) · [图标导出与验证](brand/README.md)
 
----
+## 开发入口
 
-### Architecture
+- Android 客户端使用 PICO Spatial Compose。运行 `./gradlew testDebugUnitTest lintDebug assembleDebug` 验证编译、测试与 APK。
+- 桌面伴侣位于 `web`，使用 React。守护进程和 CLI 位于 `daemon`，提供 mDNS、握手、传输和收件决策。协议和命令说明见 [PROTOCOL.md](docs/PROTOCOL.md) 和 [GazeDrop Skill](skills/gazedrop/SKILL.md)。
+- v0.1.0 的旧版头显录屏和比赛素材保留在[历史 Release](https://github.com/Boulea7/gazedrop-xr/releases/tag/v0.1.0)。
 
-```mermaid
-flowchart LR
-  subgraph PeerA["Peer A — PICO Space Pro / Mac"]
-    HUD_A["PICO OS 6 Spatial APK\n(Kiroshi Radar + Sophon Stage\n+ 1.0s Gaze-Lock Ring)"]
-    WEB_A["WebSpatial React 2.0\nCompanion HUD"]
-    AG_A["Local AI Agents\n(Claude Code / Codex /\nAntigravity / Persona / Buffin)"]
-    D_A["gazedropd (:9499)\nGo Daemon + CLI + MCP"]
-  end
-
-  subgraph LAN["Zero-Cloud LAN Fabric (_gazedrop._tcp.local.)"]
-    MDNS["mDNS Discovery\nSafe Identity Card\n(Active Agents + Repo Basename)"]
-    ECDH["X25519 ECDH Handshake\nDeterministic 4-Symbol Cyber-Sigil\n(◈ ⬡ △ ⌘)"]
-    BEAM["Chunked File Stream (SHA-256)\n& Redacted .agctx.json Capsule"]
-  end
-
-  subgraph PeerB["Peer B — Colleague Space Pro / Mac"]
-    D_B["gazedropd (:9499)\nReceiver Engine & Inbox"]
-    GATE["Floating +40dp Z\nHolographic Consent Gate\n(Save / Dispatch / Reject)"]
-    AG_B["Receiver AI Agent\n(~/.gazedrop/inbox/ +\nExplicit Handoff)"]
-  end
-
-  HUD_A <-->|"127.0.0.1:9499 (adb reverse)\nor LAN HTTP + /ws"| D_A
-  WEB_A <-->|"REST + /ws"| D_A
-  AG_A <-->|"gazedrop mcp (stdio)"| D_A
-
-  D_A <--> MDNS
-  D_B <--> MDNS
-  D_A <-->|"POST /api/v1/handshake/init + confirm"| ECDH
-  ECDH <--> D_B
-  D_A -->|"POST /api/v1/transfers/upload\nPOST /api/v1/capsules/receive"| BEAM
-  BEAM --> D_B
-
-  D_B -->|"WS inbox.pending_approval"| GATE
-  GATE -->|"User Approves Dispatch"| AG_B
-```
-
----
-
-### Protocol Summary (Gaze-Lock + Context Capsule)
-
-| Layer | Specification |
-| :--- | :--- |
-| **Discovery** | mDNS `_gazedrop._tcp.local.` (`v=1`, `id`, `name`, `kind`, `color`, `caps`, `agents`) + loopback `127.0.0.1:9499` + Space Pro optional LAN receiver `:9498` |
-| **Handshake** | Ephemeral X25519 ECDH (`POST /api/v1/handshake/init` + `/confirm`, local shortcut `POST /api/v1/gaze/lock`) → HMAC-derived `session_token` |
-| **Cyber-Sigil** | `HMAC-SHA256(shared, "gazedrop-v1:sigil:" \|\| initPub \|\| respPub \|\| nonceA \|\| nonceB)` → 4 symbols from 16-glyph palette (`◈ ⬡ △ ⌘ ...`) |
-| **File Beam** | Streaming & chunked HTTP (`POST /api/v1/transfers/upload`, `/init` + `/chunk` + `/complete`) + live `/ws` `transfer.progress` + `X-GazeDrop-SHA256` verification → `~/Downloads/GazeDrop/` |
-| **Context Capsule** | `.agctx.json` (`version: "1.0"`): `{ id, sender, repo_name, branch, git_diff_stat, summary, key_files, file_excerpts?, prompt_intent, target_agent?, redactions, timestamp }` |
-| **Consent Gate** | All inbound capsules enter `pending_approval` → receiver explicitly calls `POST /api/v1/inbox/{id}/approve` (`save` / `dispatch`) or `/reject` |
-
-See the full wire specification in [`docs/PROTOCOL.md`](docs/PROTOCOL.md).
-
----
-
-### Quickstart: Mac + PICO Space Pro
-
-#### 1. Start `gazedropd` on Your Mac (or Linux Workstation)
-
-```bash
-git clone https://github.com/Boulea7/gazedrop-xr.git
-cd gazedrop-xr
-
-# Build daemon/bin/gazedropd and daemon/bin/gazedrop
-make build-daemon
-
-# Launch the LAN discovery + transfer + consent daemon on :9499
-./daemon/bin/gazedropd --listen :9499
-```
-
-Check your live Identity Card (including auto-detected running AI Agents):
-
-```bash
-./daemon/bin/gazedrop peers
-curl -s http://127.0.0.1:9499/api/v1/self | python3 -m json.tool
-```
-
-#### 2. Install & Connect on PICO Space Pro (PICO OS 6)
-
-```bash
-# Build the 16 KB ELF-aligned arm64-v8a Spatial APK
-cd android
-./gradlew assembleDebug
-
-# Install wirelessly (recommended) or over USB ADB
-adb -s 127.0.0.1:15555 install -r -g app/build/outputs/apk/debug/app-debug.apk
-
-# Expose your Mac's :9499 gazedropd directly into the headset
-adb -s 127.0.0.1:15555 reverse tcp:9499 tcp:9499
-
-# Launch GazeDrop XR
-adb -s 127.0.0.1:15555 shell am start -n dev.gazedrop.xr/.platform.LaunchActivity
-```
-
-*(Using USB ADB? Omit `-s 127.0.0.1:15555` — note that if you already run a persistent wireless bridge on `127.0.0.1:15555`, always target it explicitly so USB `UsbFfs` does not clobber wireless reverse ports.)*
-
-#### 3. Optional: Launch the WebSpatial React 2.0 Companion
-
-```bash
-cd web
-npm install
-npm run dev
-```
-
-Open `http://127.0.0.1:5179/` (connects directly to `http://127.0.0.1:9499`, supporting both Simplified Chinese `简体中文` and English).
-
----
-
-### Agent Skill & MCP Integration
-
-Let your **Claude Code**, **Codex**, or **Antigravity** agent discover LAN peers, pack redacted Context Capsules, and beam files/tasks in one command:
-
-```bash
-# Claude Code one-command MCP setup
-claude mcp add gazedrop -- /path/to/gazedrop-xr/daemon/bin/gazedrop mcp
-```
-
-Or copy [`skills/gazedrop/SKILL.md`](skills/gazedrop/SKILL.md) into your Agent's skills directory (`~/.claude/skills/gazedrop/`, `~/.codex/skills/gazedrop/`, or `~/.agents/skills/gazedrop/`).
-
-Exposed MCP tools:
-- `gazedrop_list_peers`
-- `gazedrop_send_file`
-- `gazedrop_send_context`
-- `gazedrop_inbox_list`
-- `gazedrop_approve_dispatch`
-- `gazedrop_scan_analyze`
-
----
-
-### PICO OS 6 Spatial Architecture
-
-- **Native PICO Spatial Compose (`com.pico.spatial:bom:6.3.4`)**: Multi-window architecture featuring `DefaultWindowContainer` (`1240×760dp`) Kiroshi Radar, detached secondary **`GazeDropCapsuleWindow`** for side-by-side Context Capsule diff/file/Kiroshi-scan inspection, Full Space MR `Stage` (`GazeDropSophonStage`), and `+40dp Z` Holographic Consent Card.
-- **Multimodal Input & 6DoF Space Controllers**: Supports Eye Tracking + Pinch, **6DoF Space Controller** ray Lock/Scan/Beam (`ControllerTrackingProvider`), tactile **HyperSense haptic feedback** on lock & beam commit (zero hover buzz), and **`OnBackInvokedCallback`** (Y/B unlocks or dismisses modals cleanly instead of closing the app).
-- **Bilingual Localization (`zh-CN` default on Chinese locales + `en`)**: Complete string localization and smooth spring/fade/elevation spatial animations.
-- **PICO Store / Android 16 Compliance**: `arm64-v8a` only, `useLegacyPackaging = false`, verified **16 KB ELF page alignment** (`PT_LOAD` `p_align == 0x4000` & `zipalign -c -P 16 4`), **`PXRC-Package-R1001` 3-layer `1024×1024` spatial launcher icon** (`alpha == 255` opaque inscribed circle), `vibelab.yaml`, and `gazedrop://beam?peer=...` deep-link support.
-- **Zero-Cloud Privacy**: All discovery, X25519 handshakes, file chunks, and `.agctx.json` Context Capsules stay strictly on your local network.
-
----
-
-<a id="中文说明"></a>
-
-## 中文说明
-
-> **「不戴 PICO Space Pro 的是面壁者，戴上 Space Pro 的是三体人。」**
-
-**GazeDrop XR** 是一款专为 **PICO Space Pro（PICO OS 6 / Android 16）** 与 **Mac / Linux / Windows** 打造的开源局域网空间投送与 **AI Agent 上下文意念互通**工具。全程 100% 局域网直连、零云端中转、零静默执行。
-
-当两名同事在同一局域网内戴上 PICO Space Pro（或注视身边同事的 Mac / 头显），只需**对视凝视 1 秒**触发 Kiroshi 光学锁定环，双方通过临时 **X25519 ECDH** 协商出一致的 **4 符号光学印记（Cyber-Sigil，如 `◈ ⬡ △ ⌘`）**，即可捏合拖拽，将本机文件、截屏或结构化的 **Agent 上下文胶囊（`.agctx.json`）** 沿霓虹智子光束实时投送给对方。接收端眼前将向前浮起 **`+40dp Z` 全息同意门控卡片**，清晰展示发送者、印记、仓库与 Diff 摘要以及任务意图，由本人显式选择 **保存文件/上下文**、**派发给我的 Agent** 或 **拒绝**。
-
-### 核心能力
-
-1. **Kiroshi / 智子局域网节点雷达（`1240×760dp` 半透明暗色空间玻璃）**
-   - 同时通过 Android `NsdManager`（mDNS `_gazedrop._tcp.local.`）与本机伴侣守护进程（`127.0.0.1:9499`，支持无线 `adb reverse`）实时发现局域网内的 Mac 与 PICO Space Pro 节点。
-   - 即时展示对方设备类型、头像光环、当前 Git 仓库名与分支（绝不泄露文件内容或密钥），以及正在运行的 AI Agent 徽章（`Claude Code`、`Codex`、`Antigravity`、`OpenLark`、`Persona`、`Buffin`）。
-2. **对视一下，意念互通（Look-to-Lock 眼神锁定配对）**
-   - 支持共享空间雷达点击/凝视锁定与全空间 MR 舞台（`GazeDropSophonStage`）。
-   - 1.0 秒 Kiroshi 锁定环触发临时 X25519 密钥协商，双方本地独立计算出完全一致的 4 符号 Cyber-Sigil（`◈ ⬡ △ ⌘`），肉眼核对即可防局域网中间人攻击。
-3. **高速局域网文件、截屏与 Agent 上下文胶囊投送**
-   - 支持本机文件、系统截屏、剪贴板图像，或直接从已连接的 Mac `gazedropd` 打包当前工作区上下文（`gazedrop pack`，自动脱敏潜在密钥）。
-   - 分块流式传输，伴随实时 MB/s 智子光弧进度动画与 SHA-256 校验回执，自动保存至 `~/Downloads/GazeDrop/` 并触发 macOS 系统通知。
-4. **`+40dp Z` 悬浮全息同意门控（三体式受控意念互通）**
-   - 任何收到的文件或 `.agctx.json` 上下文胶囊都严格进入 `pending_approval` 状态，绝不静默执行。
-   - 接收方在悬浮卡片上核对发送者、印记、代码变更摘要与 `prompt_intent` 后，一键点击 **`[保存文件/上下文]`**、**`[派发给我的 Agent]`** 或 **`[拒绝]`**。
-5. **歧路司万物扫描（Kiroshi Optical World Scanner）**
-   - 注视或用 6DoF 手柄指向现实中的物体、屏幕、设备铭牌或二维码即可捕获 FOV 画面并调用 `POST /api/v1/scan/analyze`，浮现 2077 风格 Kiroshi 情报档案卡片（规格参数、文本识别与背景说明）。
-   - 自动优先接入本机 **Ollama / MLX 视觉大模型** → 可配置云端 Vision API → 本机图像/EXIF/二维码诚实检测回退（绝无伪造硬编码数据），支持一键将扫描结果投送给对视好友或自己的 AI Agent。
-6. **多窗口协作与 6DoF 手柄支持**
-   - 原生支持可分离的 **`GazeDropCapsuleWindow`** 副窗口进行代码 Diff、文件与扫描档案并排审阅；完整接入 6DoF 空间手柄射线锁定/扫描、HyperSense 触觉反馈（悬停零误震）与 Y/B 返回键拦截。
-7. **一键启用 Agent Skill 与内置 MCP Server（`gazedrop mcp`）**
-   - 配合 [`skills/gazedrop/SKILL.md`](skills/gazedrop/SKILL.md) 与内置 `gazedrop mcp`，Claude Code / Codex / Antigravity 用户一条命令即可获得局域网跨人跨设备文件、扫描情报与任务胶囊互通能力。
-8. **生态联动**
-   - 支持 `gazedrop://beam?peer=...` 深度链接，可从 [NetSight MR](https://github.com/Boulea7/netsight-mr) 光学扫描器一键跳转锁定投送，并与 [pico-space-pro-kit](https://github.com/Boulea7/pico-space-pro-kit) 的 `spacepro gazedrop` 命令深度整合。
-
-### 快速开始（Mac + PICO Space Pro）
-
-```bash
-# 1. 克隆并构建 Go 守护进程与 CLI
-git clone https://github.com/Boulea7/gazedrop-xr.git
-cd gazedrop-xr
-make build-daemon
-
-# 2. 启动局域网守护进程（监听 :9499，广播 _gazedrop._tcp.local.）
-./daemon/bin/gazedropd --listen :9499
-
-# 3. 无线安装空间 APK 并映射 :9499 端口到 PICO Space Pro
-(cd android && ./gradlew assembleDebug)
-adb -s 127.0.0.1:15555 install -r -g android/app/build/outputs/apk/debug/app-debug.apk
-adb -s 127.0.0.1:15555 reverse tcp:9499 tcp:9499
-adb -s 127.0.0.1:15555 shell am start -n dev.gazedrop.xr/.platform.LaunchActivity
-
-# 4. 一条命令为 Claude Code 注册 MCP（更多客户端见 skills/gazedrop/SKILL.md）
-claude mcp add gazedrop -- "$(pwd)/daemon/bin/gazedrop" mcp
-```
-
-### 开源协议
-
-本项目基于 [MIT License](LICENSE) 开源。
+本项目采用 [MIT License](LICENSE)。运行 `gazedropd --licenses` 或 `gazedrop licenses` 可查看随桌面程序分发的许可。网页构建也包含 [前端依赖许可](web/public/third-party-LICENSE.txt) 和 [Lucide 图标许可](web/public/lucide-LICENSE.txt)。

@@ -33,7 +33,7 @@ type IdentityCard struct {
 	Capabilities    []string      `json:"capabilities"`
 	ProtocolVersion string        `json:"protocol_version"`
 	LastSeen        string        `json:"last_seen"`
-	Source          string        `json:"source,omitempty"` // self | mdns | announce
+	Source          string        `json:"source,omitempty"` // self | mdns | announce | owner_forward
 }
 
 // HandshakeInitRequest initiates an ephemeral X25519 Gaze-Lock session with a peer.
@@ -96,6 +96,12 @@ type GazeSession struct {
 	SessionToken     string   `json:"-"`
 }
 
+// MatchesDestination binds an outbound transfer to the exact endpoint used during pairing.
+func (s GazeSession) MatchesDestination(peerID, targetURL string) bool {
+	return s.Status == "locked" && s.TargetURL != "" && s.TargetURL == targetURL &&
+		(peerID == "" || s.PeerID == peerID)
+}
+
 // CapsuleSender identifies who beamed a Trisolaran Agent Context Capsule.
 type CapsuleSender struct {
 	PeerID      string `json:"peer_id"`
@@ -142,19 +148,27 @@ type TransferRecord struct {
 	SavedPath      string  `json:"saved_path,omitempty"`
 	StagingPath    string  `json:"-"`
 	Status         string  `json:"status"` // pending | in_progress | pending_approval | completed | failed | rejected
-	Error          string  `json:"error,omitempty"`
-	StartedAt      string  `json:"started_at"`
-	CompletedAt    string  `json:"completed_at,omitempty"`
+	// A legacy receiver can report completed immediately after upload, before the owner saves it.
+	RecipientDecision string `json:"recipient_decision,omitempty"` // saved | rejected
+	// Returned by a local receipt lookup when the last known delivery cannot be refreshed.
+	ReceiptCheck string `json:"receipt_check,omitempty"` // unavailable | pairing_expired
+	Error        string `json:"error,omitempty"`
+	StartedAt    string `json:"started_at"`
+	CompletedAt  string `json:"completed_at,omitempty"`
 }
 
 // InboxItem represents a received Context Capsule or consent-gated file awaiting explicit approval.
 type InboxItem struct {
+	Purpose         string          `json:"purpose,omitempty"`
+	CapsuleID       string          `json:"capsule_id,omitempty"`
 	ID              string          `json:"id"`
 	Kind            string          `json:"kind"`   // capsule | file | clipboard
 	Status          string          `json:"status"` // pending_approval | saved | dispatched | rejected
+	RejectOnly      bool            `json:"reject_only,omitempty"`
 	SessionID       string          `json:"session_id,omitempty"`
 	Sigil           string          `json:"sigil,omitempty"`
 	SigilSymbols    []string        `json:"sigil_symbols,omitempty"`
+	SigilNames      []string        `json:"sigil_names,omitempty"`
 	Sender          CapsuleSender   `json:"sender"`
 	Capsule         *ContextCapsule `json:"capsule,omitempty"`
 	Transfer        *TransferRecord `json:"transfer,omitempty"`

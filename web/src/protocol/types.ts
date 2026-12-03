@@ -76,6 +76,8 @@ export interface TransferRecord {
   speed_bps: number
   sha256: string
   sha256_verified: boolean
+  recipient_decision?: 'saved' | 'rejected'
+  receipt_check?: 'unavailable' | 'pairing_expired'
   saved_path?: string
   status: string
   error?: string
@@ -85,11 +87,15 @@ export interface TransferRecord {
 
 export interface InboxItem {
   id: string
+  reject_only?: boolean
   kind: 'capsule' | 'file' | 'clipboard' | string
+  purpose?: string
+  capsule_id?: string
   status: 'pending_approval' | 'saved' | 'dispatched' | 'rejected' | string
   session_id?: string
   sigil?: string
   sigil_symbols?: string[]
+  sigil_names?: string[]
   sender?: CapsuleSender
   capsule?: ContextCapsule
   transfer?: TransferRecord

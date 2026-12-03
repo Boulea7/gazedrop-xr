@@ -10,16 +10,33 @@ import type {
 
 export const DEFAULT_DAEMON_URL = 'http://127.0.0.1:9499'
 
+function loopbackOrigin(address: string) {
+  try {
+    const url = new URL(address)
+    const local = url.hostname === 'localhost' || url.hostname === '[::1]' || /^127(?:\.\d{1,3}){3}$/.test(url.hostname)
+    if (local && (url.protocol === 'http:' || url.protocol === 'https:') && !url.username && !url.password) return url.origin
+  } catch {
+    // Sandboxed and file URLs have no usable local HTTP origin.
+  }
+  return ''
+}
+
 export class GazeDropDaemonClient {
   readonly baseUrl: string
 
-  constructor(baseUrl: string = DEFAULT_DAEMON_URL) {
-    this.baseUrl = baseUrl.replace(/\/+$/, '')
+  constructor(baseUrl = typeof location === 'undefined' ? DEFAULT_DAEMON_URL : location.origin) {
+    this.baseUrl = loopbackOrigin(baseUrl)
+  }
+
+  private endpoint(path: string) {
+    if (!this.baseUrl) throw new Error('Open GazeDrop on a loopback address.')
+    return this.baseUrl + path
   }
 
   private async requestJson<T>(path: string, init?: RequestInit): Promise<T> {
-    const resp = await fetch(`${this.baseUrl}${path}`, {
+    const resp = await fetch(this.endpoint(path), {
       ...init,
+      redirect: 'error',
       headers: {
         ...(init?.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
         ...(init?.headers ?? {}),
@@ -44,6 +61,10 @@ export class GazeDropDaemonClient {
     return this.requestJson('/api/v1/transfers')
   }
 
+  async getTransfer(id: string): Promise<TransferRecord> {
+    return this.requestJson(`/api/v1/transfers/${encodeURIComponent(id)}`)
+  }
+
   async lockPeer(peerId: string, targetUrl?: string): Promise<GazeSession> {
     return this.requestJson<GazeSession>('/api/v1/gaze/lock', {
       method: 'POST',
@@ -56,7 +77,7 @@ export class GazeDropDaemonClient {
   }
 
   async releaseSession(sessionId: string): Promise<void> {
-    await fetch(`${this.baseUrl}/api/v1/gaze/sessions/${encodeURIComponent(sessionId)}`, {
+    await this.requestJson(`/api/v1/gaze/sessions/${encodeURIComponent(sessionId)}`, {
       method: 'DELETE',
     })
   }
@@ -93,13 +114,30 @@ export class GazeDropDaemonClient {
     file: File
     peer_id: string
     session_id?: string
+    transfer_id?: string
     require_consent?: boolean
-  }): Promise<TransferRecord> {
+  }, onUpload?: (loaded: number, total?: number) => void): Promise<TransferRecord> {
     const form = new FormData()
     form.append('file', params.file)
     form.append('peer_id', params.peer_id)
     if (params.session_id) form.append('session_id', params.session_id)
+    if (params.transfer_id) form.append('transfer_id', params.transfer_id)
     if (params.require_consent) form.append('require_consent', 'true')
+    if (onUpload && typeof XMLHttpRequest !== 'undefined') {
+      const url = this.endpoint('/api/v1/beam/file')
+      return new Promise((resolve, reject) => {
+        const request = new XMLHttpRequest()
+        request.open('POST', url)
+        request.responseType = 'json'
+        request.upload.onprogress = (event) => onUpload(event.loaded, event.lengthComputable ? event.total : undefined)
+        request.onload = () => {
+          if (request.responseURL === url && request.status >= 200 && request.status < 300 && request.response) resolve(request.response)
+          else reject(new Error('The local transfer request did not return a receipt.'))
+        }
+        request.onerror = request.onabort = request.ontimeout = () => reject(new Error('Local transfer connection interrupted.'))
+        request.send(form)
+      })
+    }
     return this.requestJson<TransferRecord>('/api/v1/beam/file', {
       method: 'POST',
       body: form,
@@ -150,7 +188,7 @@ export class GazeDropDaemonClient {
   }
 
   wsUrl(): string {
-    return `${this.baseUrl.replace(/^http/i, 'ws')}/ws`
+    return this.endpoint('/ws').replace(/^http/i, 'ws')
   }
 
   connectWs(handlers: {

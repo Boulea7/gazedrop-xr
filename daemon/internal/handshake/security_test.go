@@ -173,8 +173,8 @@ func TestTranscriptBindingAndRoleOrderSensitivity(t *testing.T) {
 	}
 
 	cases := []struct {
-		name                             string
-		s, ip, rp, na, nb                []byte
+		name              string
+		s, ip, rp, na, nb []byte
 	}{
 		{"flip_shared", flipBit(shared, 0), initPub, respPub, nonceA, nonceB},
 		{"flip_init_pub", shared, flipBit(initPub, 15), respPub, nonceA, nonceB},
@@ -549,6 +549,13 @@ func TestTamperedExpiredRevokedAndCrossSessionTokensRejected(t *testing.T) {
 		t.Fatalf("HandleConfirm must reject expired session")
 	}
 
+	// The second session cannot authorize data until its proof is confirmed.
+	if _, ok := mgrB.VerifyToken(sessMax.SessionID, sessMax.SessionToken); ok {
+		t.Fatal("pending session authorized file access")
+	}
+	if _, _, err := mgrB.HandleConfirm(model.HandshakeConfirmRequest{SessionID: sessMax.SessionID, Proof: proofMax}); err != nil {
+		t.Fatal(err)
+	}
 	// 6. Immediate revocation of active session invalidates VerifyToken and FindActiveByPeer.
 	if _, ok := mgrB.VerifyToken(sessMax.SessionID, sessMax.SessionToken); !ok {
 		t.Fatalf("sessMax should still be valid at T+301s")

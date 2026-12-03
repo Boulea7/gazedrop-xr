@@ -54,8 +54,8 @@ func TestMDNSAnnouncementRoundTrip(t *testing.T) {
 	if len(parsed.Addresses) != 1 || parsed.Addresses[0] != "192.168.1.42" {
 		t.Fatalf("addresses mismatch: got %v", parsed.Addresses)
 	}
-	if len(parsed.ActiveAgents) != 2 {
-		t.Fatalf("expected 2 active agents from TXT, got %v", parsed.ActiveAgents)
+	if len(parsed.ActiveAgents) != 0 {
+		t.Fatal("mDNS must not advertise local agent activity")
 	}
 
 	// Verify goodbye (TTL=0) is ignored as an active peer.

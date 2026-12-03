@@ -8,11 +8,16 @@ import dev.gazedrop.xr.model.IdentityCard
 import dev.gazedrop.xr.model.InboxItem
 import dev.gazedrop.xr.model.KiroshiScanResult
 import dev.gazedrop.xr.model.KiroshiScanSpec
+import dev.gazedrop.xr.model.PairingSymbols
 import dev.gazedrop.xr.model.TransferRecord
+import java.io.IOException
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
@@ -165,23 +170,117 @@ object GazeDropJsonCodec {
 
     fun parseGazeSession(obj: JsonObject): GazeSession {
         val sigil = obj.str("sigil")
-        val symbols = obj.strList("sigil_symbols").ifEmpty {
-            sigil.split(" ").filter { it.isNotBlank() }
-        }
+        val symbols = obj.sigilList("sigil_symbols").ifEmpty { PairingSymbols.glyphs(sigil) }
         return GazeSession(
             sessionId = obj.str("session_id"),
             peerId = obj.str("peer_id"),
             peerName = obj.str("peer_name"),
             peerKind = obj.str("peer_kind").ifBlank { "mac" },
             targetUrl = obj.str("target_url"),
-            sigil = sigil,
+            sigil = PairingSymbols.visible(sigil, symbols),
             sigilSymbols = symbols,
-            sigilNames = obj.strList("sigil_names"),
+            sigilNames = obj.sigilList("sigil_names"),
             sigilFingerprint = obj.str("sigil_fingerprint"),
             status = obj.str("status").ifBlank { "locked" },
             createdAt = obj.str("created_at"),
             expiresAt = obj.str("expires_at"),
             sessionToken = obj.str("session_token"),
+        )
+    }
+
+    private val excerptId = Regex("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
+    internal val excerptInboxId = Regex("[A-Za-z0-9_-]{1,64}")
+    internal const val excerptEnvelopeBytes = 32 * 1024
+    private const val excerptTextBytes = 4096
+    private const val redacted = "[REDACTED_SECRET]"
+
+    // The preview uses the same patterns and replacement as the companion's capsule.RedactText.
+    private val excerptSecrets = listOf(
+        Regex("""(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----"""),
+        Regex("""\bsk-ant-[A-Za-z0-9_-]{16,}\b"""),
+        Regex("""\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}\b"""),
+        Regex("""\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b"""),
+        Regex("""\bgithub_pat_[A-Za-z0-9_]{22,}\b"""),
+        Regex("""\bxox[baprs]-[A-Za-z0-9-]{10,}\b"""),
+        Regex("""\bAKIA[0-9A-Z]{16}\b"""),
+        Regex("""\bAIza[0-9A-Za-z_-]{35}\b"""),
+        Regex("""\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\b"""),
+        Regex("""\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"""),
+        Regex("""(?i)\b(Bearer\s+)[A-Za-z0-9._~+/=-]{16,}"""),
+        Regex("""(?i)((?:api[_-]?key|secret[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|password|passwd|private[_-]?key|cookie)\s*[:=]\s*['"]?)([^\s'",;]{8,})"""),
+    )
+
+    fun previewExcerpt(text: String): Pair<String, Int>? {
+        if (text.length > excerptTextBytes || text.isBlank() ||
+            text.any { it.isISOControl() && it !in "\r\n\t" } ||
+            !Charsets.UTF_8.newEncoder().canEncode(text) || text.toByteArray().size > excerptTextBytes
+        ) return null
+        var clean = text
+        var replacements = 0
+        for (rule in excerptSecrets) {
+            clean = rule.replace(clean) { match ->
+                val replacement = (if (match.groups.size > 1) match.groupValues[1] else "") + redacted
+                if (replacement != match.value) replacements++
+                replacement
+            }
+        }
+        return if (clean.toByteArray().size <= excerptTextBytes) clean to replacements else null
+    }
+
+    fun validateExcerpt(text: String): Boolean = previewExcerpt(text)?.first == text
+
+    internal fun isExcerptId(id: String): Boolean = excerptId.matches(id)
+
+    internal fun excerptObject(bytes: ByteArray): JsonObject {
+        if (bytes.size > excerptEnvelopeBytes) throw IOException("Excerpt message is too large")
+        val text = try {
+            Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString()
+        } catch (_: CharacterCodingException) {
+            throw IOException("Invalid excerpt encoding")
+        }
+        return Json.parseToJsonElement(text) as? JsonObject ?: throw IOException("Invalid excerpt message")
+    }
+
+    private fun JsonObject.textField(key: String): String? =
+        (get(key) as? JsonPrimitive)?.takeIf { it.isString }?.content
+
+    internal fun decodeManualExcerpt(body: JsonObject, sessionId: String): ContextCapsule {
+        val payload = body["capsule"] as? JsonObject ?: throw IOException("Missing manual excerpt")
+        val id = payload.textField("id").orEmpty()
+        val text = payload.textField("summary").orEmpty()
+        if (body.keys != setOf("kind", "session_id", "capsule") || body.textField("kind") != "text_excerpt" ||
+            body.textField("session_id") != sessionId || payload.keys != setOf("id", "summary") ||
+            !isExcerptId(id) || !validateExcerpt(text)
+        ) throw IOException("Invalid manual excerpt")
+        return ContextCapsule(id = id, summary = text)
+    }
+
+    internal fun decodeExcerptReceipt(
+        body: JsonObject,
+        session: GazeSession,
+        capsuleId: String,
+        expectedItemId: String? = null,
+    ): InboxItem {
+        val id = body.textField("id").orEmpty()
+        val status = body.textField("status")
+        if (!excerptInboxId.matches(id) || (expectedItemId != null && id != expectedItemId) ||
+            !isExcerptId(capsuleId)
+        ) throw IOException("Unrelated excerpt receipt")
+        if ("capsule_id" !in body && expectedItemId == null) {
+            if (status != "pending_approval" || ("kind" in body && body.textField("kind") != "capsule") ||
+                ("session_id" in body && body.textField("session_id") != session.sessionId) ||
+                ("sigil" in body && body.textField("sigil") != session.sigil) ||
+                ("capsule" in body && (body["capsule"] as? JsonObject)?.textField("id") != capsuleId)
+            ) throw IOException("Invalid early excerpt acknowledgement")
+            return InboxItem(id = id, kind = "capsule", status = "delivered")
+        }
+        if (body.textField("kind") != "capsule" || body.textField("session_id") != session.sessionId ||
+            body.textField("capsule_id") != capsuleId || status !in setOf("pending_approval", "saved", "rejected") ||
+            (expectedItemId == null && status != "pending_approval")
+        ) throw IOException("Invalid excerpt decision")
+        return InboxItem(
+            id = id, kind = "text_excerpt", sessionId = session.sessionId, capsuleId = capsuleId,
+            capsule = ContextCapsule(id = capsuleId), status = requireNotNull(status),
         )
     }
 
@@ -255,9 +354,10 @@ object GazeDropJsonCodec {
         percent = obj.dbl("percent") ?: 0.0,
         speedBps = obj.dbl("speed_bps") ?: 0.0,
         sha256 = obj.str("sha256"),
-        sha256Verified = obj.bool("sha256_verified") ?: false,
+        sha256Verified = obj.bool("sha256_verified") == true && obj.lng("bytes_sent") != null && obj.lng("total_bytes") != null,
         savedPath = obj.str("saved_path"),
         status = obj.str("status").ifBlank { "pending" },
+        recipientDecision = obj.str("recipient_decision").takeIf { it == "saved" || it == "rejected" },
         error = obj.str("error"),
         startedAt = obj.str("started_at"),
         completedAt = obj.str("completed_at"),
@@ -265,16 +365,16 @@ object GazeDropJsonCodec {
 
     fun parseInboxItem(obj: JsonObject, isLocalHeadsetInbox: Boolean = false): InboxItem {
         val sigil = obj.str("sigil")
-        val symbols = obj.strList("sigil_symbols").ifEmpty {
-            sigil.split(" ").filter { it.isNotBlank() }
-        }
+        val symbols = obj.sigilList("sigil_symbols").ifEmpty { PairingSymbols.glyphs(sigil) }
         return InboxItem(
             id = obj.str("id"),
+            capsuleId = obj.str("capsule_id"),
             kind = obj.str("kind").ifBlank { "capsule" },
             status = obj.str("status").ifBlank { "pending_approval" },
             sessionId = obj.str("session_id"),
-            sigil = sigil,
+            sigil = PairingSymbols.visible(sigil, symbols),
             sigilSymbols = symbols,
+            sigilNames = obj.sigilList("sigil_names"),
             sender = obj["sender"]?.asObj()?.let(::parseCapsuleSender) ?: CapsuleSender(),
             capsule = obj["capsule"]?.asObj()?.let(::parseContextCapsule),
             transfer = obj["transfer"]?.asObj()?.let(::parseTransferRecord),
@@ -318,4 +418,11 @@ object GazeDropJsonCodec {
     private fun JsonObject.bool(key: String): Boolean? = (this[key] as? JsonPrimitive)?.booleanOrNull
     private fun JsonObject.strList(key: String): List<String> =
         (this[key] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content } ?: emptyList()
+
+    // Preserve positions in malformed metadata so a broken row cannot shift the spoken code.
+    private fun JsonObject.sigilList(key: String): List<String> = when (val value = this[key]) {
+        null, JsonNull -> emptyList()
+        is JsonArray -> value.map { (it as? JsonPrimitive)?.takeIf { part -> part.isString }?.content.orEmpty() }
+        else -> listOf("")
+    }
 }

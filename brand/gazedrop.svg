@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1024" height="1024" viewBox="0 0 256 256">
+  <title>GazeDrop · Letter slot</title>
+  <desc>A folded indigo sheet slips into a pale blue glass letter slot.</desc>
+  <defs>
+    <linearGradient id="porcelain" x1="0" y1="0" x2=".84" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#fff"/><stop offset=".58" stop-color="#f0f5f9"/><stop offset="1" stop-color="#d9e5ed"/>
+    </linearGradient>
+    <linearGradient id="paper" x1=".12" y1="0" x2=".85" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#849ee0"/><stop offset=".48" stop-color="#5376bd"/><stop offset="1" stop-color="#254585"/>
+    </linearGradient>
+    <linearGradient id="crease" x1=".15" y1="0" x2=".8" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#e4efff"/><stop offset="1" stop-color="#9bb8ed"/>
+    </linearGradient>
+    <linearGradient id="turnedEdge" x1=".2" y1="0" x2=".8" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#637db9"/><stop offset="1" stop-color="#30518d"/>
+    </linearGradient>
+    <linearGradient id="glass" x1=".16" y1="0" x2=".84" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#a7cadd"/><stop offset=".45" stop-color="#79a8c2"/><stop offset="1" stop-color="#527b9f"/>
+    </linearGradient>
+    <linearGradient id="lip" x1="0" y1="0" x2="1" y2=".65" gradientUnits="objectBoundingBox">
+      <stop stop-color="#f2fdff"/><stop offset=".48" stop-color="#d8eefb"/><stop offset="1" stop-color="#9fc2d9"/>
+    </linearGradient>
+    <linearGradient id="inside" x1="0" y1="0" x2="1" y2=".8" gradientUnits="objectBoundingBox">
+      <stop stop-color="#496a83"/><stop offset="1" stop-color="#344e6c"/>
+    </linearGradient>
+    <path id="sheet" data-mono="positive" d="M167 34 Q174 29 180 32 L204 44 Q209 47 209 53 L209 79 Q209 84 205 88 L132 148 Q126 153 121 148 L89 113 Q84 107 90 102 Z"/>
+    <path id="pocket" data-mono="positive" d="M44 151 L193 124 Q203 122 202 133 L198 169 Q198 177 189 179 L78 205 Q61 210 55 201 Q51 196 50 187 Z"/>
+    <path id="slot-opening" data-mono="cut" d="M38 144 L204 113 L209 125 L39 158 Z"/>
+  </defs>
+  <g id="base">
+    <rect width="256" height="256" fill="url(#porcelain)"/>
+  </g>
+  <g id="middle">
+    <path fill="url(#inside)" d="M49 141 L182 119 Q193 117 199 123 L202 127 L47 157 Q36 150 49 141 Z"/>
+    <g id="document">
+      <use xlink:href="#sheet" fill="url(#paper)"/>
+      <path fill="url(#turnedEdge)" d="M177 32 L204 44 Q209 47 209 53 L209 62 L184 61 Q176 61 175 53 Z"/>
+      <path fill="url(#crease)" data-mono="cut" d="M177 32 Q179 32 181 33 L205 45 Q208 47 209 51 L187 52 Q177 53 177 44 Z"/>
+    </g>
+  </g>
+  <g id="front">
+    <use xlink:href="#pocket" fill="url(#glass)"/>
+    <path fill="url(#lip)" d="M44 151 L193 124 Q200 123 201 127 Q201 131 194 133 L48 161 Q44 159 44 151 Z"/>
+  </g>
+</svg>
