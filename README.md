@@ -69,7 +69,7 @@ GazeDrop shares files between a PICO Space Pro and another headset or computer. 
 
 ## 应用图标
 
-头显启动器沿用 v0.1.0 的青色瞄准框、金色六边形和菱形光点。PICO 使用原来的三层图和对应遮罩，Android 自适应图标使用相同图层。Mac 网页标签显示首版的简化矢量图，安装网页伴侣时使用头显启动图的 192 和 512 像素版本。macOS 发布包提供命令行程序。
+GazeDrop 的原创图标“收件槽”是一张正滑入浅蓝色槽口的文件。PICO 启动器将底板、文件和槽面分成三层，网页标签、已安装的网页伴侣与 Android 启动器沿用同一图形。[可编辑 SVG](brand/gazedrop.svg) · [图标导出与验证](brand/README.md)
 
 ## 开发入口
 

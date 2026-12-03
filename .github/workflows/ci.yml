@@ -106,23 +106,14 @@ jobs:
                           assert p_align >= 16384 and p_align % 16384 == 0, f"{name}: PT_LOAD p_align={p_align}"
           print(f"Verified 16KB ELF alignment ({len(sos)} native libs, ABIs={abis}).")
           PY
-      - name: Verify PXRC-Package-R1001 3-layer spatial launcher icons
-        working-directory: android
+      - name: Install icon verification tools
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Verify PICO, Android and PWA launchers
         run: |
-          python3 - <<'PY'
-          import pathlib, struct, zlib
-          res_dir = pathlib.Path("app/src/main/res")
-          layers = sorted(res_dir.rglob("icon_3d_layer_*.png"))
-          sdfs = sorted(res_dir.rglob("icon_3d_sdf_*.png"))
-          assert len(layers) >= 3, f"Expected >=3 icon_3d_layer_*.png, found {[p.name for p in layers]}"
-          assert len(sdfs) >= 3, f"Expected >=3 icon_3d_sdf_*.png, found {[p.name for p in sdfs]}"
-          for p in layers:
-              data = p.read_bytes()
-              assert data[:8] == b"\x89PNG\r\n\x1a\n", f"{p} is not PNG"
-              w, h = struct.unpack_from(">II", data, 16)
-              assert (w, h) == (1024, 1024), f"{p}: expected 1024x1024, got {w}x{h}"
-          print(f"Verified PXRC-Package-R1001 3-layer spatial icons ({len(layers)} layers, {len(sdfs)} SDFs).")
-          PY
+          python -m pip install 'Pillow==13.0.0'
+          python scripts/test_icon.py
 
   audit:
     name: Zero-Leak & Hygiene Audit
