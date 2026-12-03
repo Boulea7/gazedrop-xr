@@ -10,6 +10,8 @@
 4. 接收方打开 **收件箱**，检查发送设备、文件名、大小和配对码，选择 **接受并保存** 或 **拒绝**。接受的普通文件保存在 `Downloads/GazeDrop`。使用系统文件管理器即可打开。
 5. **传输记录**显示本次运行中已送达、已保存及已拒绝的文件。旧版对端仅返回送达回执时，最终保存状态未知。等待接收的文件应在关闭应用前处理。
 
+也可以在系统文件或相册中选中一份文件，点 **分享 → GazeDrop**。文件会出现在发送页，可预览支持的图片。选择接收设备、核对配对码并点击发送后才会开始传输。
+
 默认语言为中文。顶部的 **English** 可切换语言，选择会保留。**空间视图**支持系统眼手和手柄点选，使用相同的收件箱和确认步骤。
 
 ## 连接 Mac 与 PICO
@@ -39,23 +41,10 @@ adb -s SERIAL reverse --no-rebind tcp:9499 tcp:24997
 adb -s SERIAL shell am start -n dev.gazedrop.xr/.platform.LaunchActivity
 ```
 
-只使用 USB 隧道时，先运行 `adb -s SERIAL forward --no-rebind tcp:24998 tcp:9498`，再在所选头显上打开 GazeDrop。以下命令在前台每 30 秒为同一台头显续约。保持终端运行，在 Mac 网页点选头显并核对双方的配对码。按 Ctrl-C 停止续约，USB 登记会在最后一次续约后 90 秒到期。
+只使用 USB 隧道时，先运行 `adb -s SERIAL forward --no-rebind tcp:24998 tcp:9498`，在所选头显上打开 GazeDrop，再从仓库根目录运行以下命令，需要 `curl` 和 `jq`。它每 30 秒向 Mac 登记同一台头显，短暂断线时每 5 秒重试。遇到另一台设备会立即停止，连续四次失败也会退出。保持终端运行，在 Mac 网页点选头显并核对双方的配对码。按 Ctrl-C 可停止，登记会在最后一次成功后的 90 秒到期。
 
-```bash
-(
-  set -e -o pipefail
-  headset=http://127.0.0.1:24998/api/v1/self
-  registry=http://127.0.0.1:9499/api/v1/peers/announce
-  peer_id=$(curl -fsS --max-time 5 "$headset" | jq -er 'select(.device_kind == "pico-space-pro") | .peer_id | strings | select(length > 0)')
-  while true; do
-    card=$(curl -fsS --max-time 5 "$headset" | jq -ce --arg id "$peer_id" '
-      select(.device_kind == "pico-space-pro" and .peer_id == $id) |
-      {peer_id, display_name, device_kind, addresses: ["127.0.0.1"], port: 24998}')
-    test -n "$card"
-    curl -fsS --max-time 5 -H 'Content-Type: application/json' --data-binary "$card" "$registry" > /dev/null
-    sleep 30
-  done
-)
+```sh
+./scripts/renew-usb-peer.sh
 ```
 
 调试包和发布包均支持同一受信任局域网的 mDNS 设备或回环隧道。客户端在连接前校验私有目标地址，传输期间固定该地址。传输协议 v1 使用 HTTP、临时 X25519 配对和 SHA-256 文件校验。需要链路加密时，请使用已加密的可信隧道。
@@ -69,6 +58,10 @@ adb -s SERIAL shell am start -n dev.gazedrop.xr/.platform.LaunchActivity
 GazeDrop shares files between a PICO Space Pro and another headset or computer. Start the desktop companion and the headset app, select the receiving device and pair. Compare the pairing code on both displays, choose your file, and send. The receiver reviews the request in **Inbox**, then accepts or declines. Accepted files appear in **Downloads/GazeDrop**.
 
 **Transfers** distinguishes delivery from the recipient’s decision. Receipt polling requires a compatible receiver and a live pairing session. The current app shows transfers from the current run. The desktop command-line tools can also prepare context files for manual sharing.
+
+## 应用图标
+
+头显启动器沿用 v0.1.0 的青色瞄准框、金色六边形和菱形光点。PICO 使用原来的三层图和对应遮罩，Android 自适应图标使用相同图层。Mac 网页标签显示首版的简化矢量图，安装网页伴侣时使用头显启动图的 192 和 512 像素版本。macOS 发布包提供命令行程序。
 
 ## 开发入口
 

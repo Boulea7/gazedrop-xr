@@ -25,6 +25,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -84,6 +85,13 @@ internal fun SharingWindow(
     val state by controller.state.collectAsState()
     val locale = state.locale
     var tab by rememberSaveable { mutableStateOf(initialTab) }
+    var handledShare by rememberSaveable { mutableStateOf(0L) }
+    LaunchedEffect(state.systemShareRevision) {
+        if (handledShare != state.systemShareRevision) {
+            if (state.systemShareRevision != 0L) tab = SharingTab.SEND
+            handledShare = state.systemShareRevision
+        }
+    }
     val count = state.pendingConsentItems.size
     val pairingToReview = state.incomingSessions.any { session -> state.inbox.none { it.sessionId == session.sessionId } }
     val labels = mapOf(

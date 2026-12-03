@@ -16,6 +16,8 @@ jobs:
         with:
           go-version-file: daemon/go.mod
           cache-dependency-path: daemon/go.mod
+      - name: USB peer renewal and reconnect
+        run: python3 -m unittest discover -s scripts/tests
       - name: Go vet and race tests
         working-directory: daemon
         run: |

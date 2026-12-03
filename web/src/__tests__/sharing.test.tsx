@@ -70,6 +70,31 @@ describe('file sharing', () => {
     } finally { await page.close() }
   })
 
+  it.each([
+    ['completed', true, true],
+    ['completed', false, false],
+    ['rejected', true, false],
+  ] as const)('handles an immediate %s receipt with checksum verification %s', async (status, checksum, accepted) => {
+    const page = await view()
+    try {
+      vi.mocked(page.client.beamFile).mockResolvedValue({ ...receipt, status, sha256_verified: checksum })
+      await page.click('配对')
+      await page.click('配对码一致')
+      const input = page.node.querySelector<HTMLInputElement>('input[type=file]')!
+      Object.defineProperty(input, 'files', { value: [new File(['hello'], receipt.filename)] })
+      await act(async () => { input.dispatchEvent(new Event('change', { bubbles: true })) })
+      await page.click('发送文件')
+      expect(page.client.beamFile).toHaveBeenCalledWith(expect.objectContaining({ require_consent: true }))
+      if (accepted) {
+        expect(page.node.querySelector('[role=alert]')).toBeNull()
+        expect(page.node.querySelector('.delivery')?.textContent).toContain('对方已接收')
+      } else {
+        expect(page.node.querySelector('[role=alert]')?.textContent).toContain('回执与这次传输不符')
+        expect(page.node.querySelector('.delivery')).toBeNull()
+      }
+    } finally { await page.close() }
+  })
+
   it('does not report a verified delivery when the receiving app returns no checksum', async () => {
     const page = await view()
     try {

@@ -179,7 +179,7 @@ export function App({ client = localClient }: { client?: GazeDropDaemonClient })
       })
       if (!record.transfer_id || record.direction !== 'send' || record.peer_id !== selection.peer_id ||
           record.session_id !== selection.session_id || record.total_bytes !== file.size ||
-          record.bytes_sent !== file.size || record.status !== 'pending_approval' || !verified(record)) {
+          record.bytes_sent !== file.size || !['pending_approval', 'completed'].includes(record.status) || !verified(record)) {
         setError('errReceipt')
         return
       }

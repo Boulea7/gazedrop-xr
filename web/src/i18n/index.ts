@@ -43,7 +43,7 @@ export const COPY: Record<Locale, Messages> = {
     choose: 'Choose a file', change: 'Change file', anotherFile: 'Send another file', dropHint: 'Or choose a file from this Mac.',
     steps: 'File transfer progress', stepPair: 'Pair', stepFile: 'Choose file', stepDeliver: 'Deliver', stepReceive: 'Accept', stepDone: 'Complete', stepStopped: 'Incomplete',
     dropTitle: 'Drop a file here', oneFile: 'Choose one file per transfer.', selectHint: 'The recipient confirms before the file is saved.', sendFile: 'Send file',
-    sending: 'Sending…', preparing: 'Preparing file…', sent: 'File delivered', acceptedByPeer: 'Accepted by recipient',
+    sending: 'Sending…', preparing: 'Preparing file…', sent: 'File delivered', acceptedByPeer: 'Received by the other device',
     pending: 'Waiting for the recipient', received: 'Received', saved: 'Saved', rejected: 'Declined', failed: 'Transfer failed',
     unverified: 'No verified receipt', verified: 'SHA-256 verified', transfer: 'Transferring', unknown: 'Status unconfirmed',
     incomingPair: 'Pairing code for the sender', inboxHint: 'Check the sender and the pairing code before saving.',

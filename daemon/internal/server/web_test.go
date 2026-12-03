@@ -16,8 +16,8 @@ func TestOwnerCompanionServesOnlyBuiltFiles(t *testing.T) {
 	if err := os.Mkdir(assets, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	entry := `<link href="/assets/index-aa000123.css" rel="stylesheet"><link href="/favicon.svg" rel="icon"><link rel="manifest" href="/app.webmanifest"><script type="module" src="/assets/index-abc12345.js"></script>`
-	for name, data := range map[string]string{"index.html": entry, "favicon.svg": "<svg/>", "app.webmanifest": "{}", "lucide-LICENSE.txt": "license", "assets/index-aa000123.css": "body{}", "assets/index-abc12345.js": "export {};", "assets/unused-abc12345.js": "private", ".env": "private"} {
+	entry := `<link href="/assets/index-aa000123.css" rel="stylesheet"><link href="/gazedrop-512.png" rel="icon"><link href="/favicon.svg" rel="icon"><link href="/gazedrop-192.png" rel="apple-touch-icon"><link rel="manifest" href="/app.webmanifest"><script type="module" src="/assets/index-abc12345.js"></script>`
+	for name, data := range map[string]string{"index.html": entry, "favicon.svg": "<svg/>", "gazedrop-192.png": "192", "gazedrop-512.png": "512", "app.webmanifest": "{}", "lucide-LICENSE.txt": "license", "assets/index-aa000123.css": "body{}", "assets/index-abc12345.js": "export {};", "assets/unused-abc12345.js": "private", ".env": "private"} {
 		if err := os.WriteFile(filepath.Join(dist, name), []byte(data), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -30,7 +30,7 @@ func TestOwnerCompanionServesOnlyBuiltFiles(t *testing.T) {
 	ts := httptest.NewServer(s.Handler())
 	defer ts.Close()
 	defer s.Stop()
-	for route, want := range map[string]int{"/": 200, "/index.html": 200, "/favicon.svg": 200, "/app.webmanifest": 200, "/lucide-LICENSE.txt": 200, "/assets/index-abc12345.js": 200, "/assets/index-aa000123.css": 200, "/assets/": 404, "/.env": 404, "/assets/unused-abc12345.js": 404, "/api/v1/unknown": 404, "/src/main.tsx": 404, "/assets/%2e%2e%2f.env": 404, "/api/v1/health": 200} {
+	for route, want := range map[string]int{"/": 200, "/index.html": 200, "/favicon.svg": 200, "/gazedrop-192.png": 200, "/gazedrop-512.png": 200, "/gazedrop-999.png": 404, "/app.webmanifest": 200, "/lucide-LICENSE.txt": 200, "/assets/index-abc12345.js": 200, "/assets/index-aa000123.css": 200, "/assets/": 404, "/.env": 404, "/assets/unused-abc12345.js": 404, "/api/v1/unknown": 404, "/src/main.tsx": 404, "/assets/%2e%2e%2f.env": 404, "/api/v1/health": 200} {
 		resp, err := ts.Client().Get(ts.URL + route)
 		if err != nil {
 			t.Fatal(err)
@@ -50,7 +50,7 @@ func TestOwnerCompanionServesOnlyBuiltFiles(t *testing.T) {
 			t.Fatal("unexpected JavaScript content type")
 		}
 	}
-	for _, route := range []string{"/", "/assets/index-abc12345.js", "/lucide-LICENSE.txt"} {
+	for _, route := range []string{"/", "/gazedrop-192.png", "/gazedrop-512.png", "/assets/index-abc12345.js", "/lucide-LICENSE.txt"} {
 		req := httptest.NewRequest("GET", route, nil)
 		req.RemoteAddr = "192.0.2.5:50000"
 		req.Host = "192.0.2.6:9499"

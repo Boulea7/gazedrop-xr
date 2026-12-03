@@ -308,6 +308,7 @@ data class GazeDropUiState(
     val screenshots: List<LocalScreenshotItem> = emptyList(),
     val selectedScreenshotId: String? = null,
     val pickedFile: PickedLocalFile? = null,
+    val systemShareRevision: Long = 0,
     val clipboardPreview: String = "",
     val requireReceiverConsentOnFile: Boolean = true,
     val beamArc: BeamArcState = BeamArcState(),
@@ -325,10 +326,24 @@ data class GazeDropUiState(
     val capsuleWindowOpen: Boolean = false,
 ) {
     val selectedPeer: RadarPeerPlacement?
-        get() = peers.firstOrNull { it.peer.peerId == selectedPeerId } ?: peers.firstOrNull()
+        get() = peers.firstOrNull { it.peer.peerId == selectedPeerId }
+            ?: peers.firstOrNull()?.takeIf { systemShareRevision == 0L }
 
     val activeSessionForSelected: GazeSession?
         get() = selectedPeer?.let { sessions[it.peer.peerId] }
+
+    fun beginSystemShare() = copy(
+        systemShareRevision = systemShareRevision + 1,
+        pickedFile = null,
+        selectedPeerId = null,
+        peers = peers.map { it.copy(isSelected = false) },
+        confirmedSessionId = null,
+        deepLinkPendingPeer = null,
+        lockPhase = GazeLockPhase.IDLE,
+        beamArc = BeamArcState(),
+        bannerMessage = null,
+        bannerIsError = false,
+    )
 
     val currentOutgoingReceipt: TransferRecord?
         get() = beamArc.receiptId?.takeIf { beamArc.verifiedReceipt && !beamArc.active }?.let { id ->

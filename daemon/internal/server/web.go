@@ -85,8 +85,12 @@ func LoadWebUI(dir string) (http.Handler, error) {
 				continue
 			}
 			name := strings.TrimPrefix(attr.Val, "/")
-			if !webBundle.MatchString(name) && name != "favicon.svg" && name != "app.webmanifest" {
-				return nil, errors.New("web entry references an unsupported asset")
+			switch name {
+			case "favicon.svg", "app.webmanifest", "gazedrop-192.png", "gazedrop-512.png":
+			default:
+				if !webBundle.MatchString(name) {
+					return nil, errors.New("web entry references an unsupported asset")
+				}
 			}
 			if err := load(name); err != nil {
 				return nil, err

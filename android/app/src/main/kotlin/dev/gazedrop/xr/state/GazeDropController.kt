@@ -86,7 +86,7 @@ object RadarLayoutEngine {
                 worldY = worldY,
                 worldZ = worldZ,
                 session = session,
-                isSelected = card.peerId == selectedPeerId || (selectedPeerId == null && idx == 0),
+                isSelected = card.peerId == selectedPeerId,
                 isLocked = session != null && session.status == "locked",
             )
         }
@@ -139,6 +139,7 @@ class GazeDropController private constructor(context: Context) {
     private var invitedPeer: IdentityCard? = null
     private var discoveryJob: Job? = null
     private var pairingJob: Job? = null
+    private var fileSelectionJob: Job? = null
     private var selecting = false
     private var started = false
 
@@ -213,7 +214,8 @@ class GazeDropController private constructor(context: Context) {
     private fun updatePeers() {
         val cur = state.value
         val list = (listOfNotNull(invitedPeer, savedTunnel) + companionPeers + nearby).distinctBy { it.peerId }.filter { it.peerId.isNotBlank() && it.peerId != cur.selfCard.peerId }
-        val id = cur.selectedPeerId?.takeIf { selected -> list.any { it.peerId == selected } } ?: list.firstOrNull()?.peerId
+        val id = cur.selectedPeerId?.takeIf { selected -> list.any { it.peerId == selected } }
+            ?: list.firstOrNull()?.peerId?.takeIf { cur.systemShareRevision == 0L }
         val sessions = cur.sessions.filter { (peer, session) -> list.any { it.peerId == peer } && session.isCurrent() }
         val placements = RadarLayoutEngine.buildPlacements(list, sessions, id)
         _state.update { it.copy(peers = placements, selectedPeerId = id, sessions = sessions,
@@ -297,15 +299,41 @@ class GazeDropController private constructor(context: Context) {
 
     fun requestPickLocalFile() {
         if (selecting || state.value.beamArc.active) return
+        val revision = state.value.systemShareRevision
         selecting = ActivityBridge.requestFilePick { uri ->
             selecting = false
-            if (uri != null) scope.launch {
-                val picked = withContext(Dispatchers.IO) { media.describePickedUri(uri) }
-                if (picked != null) _state.update { it.copy(pickedFile = picked, beamArc = BeamArcState(), bannerMessage = null, bannerIsError = false) }
-                else errorMessage("无法读取所选文件，请重新选择。", "Could not read this file. Choose another file.")
-            }
+            if (uri != null && state.value.systemShareRevision == revision) loadSelectedFile(uri)
         }
         if (!selecting) errorMessage("系统文件选择器不可用，请重新打开主窗口。", "File picker unavailable. Reopen the main window.")
+    }
+
+    fun prepareSharedFile(uri: Uri?) {
+        if (state.value.beamArc.active) {
+            errorMessage("正在发送文件。请等发送结束后再分享。", "A file is being sent. Share again after it finishes.")
+            return
+        }
+        pairingJob?.cancel()
+        fileSelectionJob?.cancel()
+        _state.update { it.beginSystemShare() }
+        if (uri == null) {
+            errorMessage("请从系统分享一份可读取的文件，或点选文件。", "Share one readable file, or choose a file here.")
+            return
+        }
+        loadSelectedFile(uri)
+    }
+
+    private fun loadSelectedFile(uri: Uri) {
+        if (state.value.beamArc.active) return
+        fileSelectionJob?.cancel()
+        _state.update { it.copy(pickedFile = null) }
+        fileSelectionJob = scope.launch {
+            val picked = withContext(Dispatchers.IO) { media.describePickedUri(uri) }
+            if (picked == null) {
+                errorMessage("无法读取所选文件，请重新选择。", "Could not read this file. Choose another file.")
+            } else {
+                _state.update { it.copy(pickedFile = picked, beamArc = BeamArcState(), bannerMessage = null, bannerIsError = false) }
+            }
+        }
     }
 
     fun beamActivePayload() {

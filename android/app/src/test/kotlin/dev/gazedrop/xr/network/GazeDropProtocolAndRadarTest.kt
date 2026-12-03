@@ -1,5 +1,6 @@
 package dev.gazedrop.xr.network
 
+import dev.gazedrop.xr.model.GazeDropUiState
 import dev.gazedrop.xr.model.GazeSession
 import dev.gazedrop.xr.model.IdentityCard
 import dev.gazedrop.xr.spatial.GazeSpatialMath
@@ -13,6 +14,25 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GazeDropProtocolAndRadarTest {
+    @Test
+    fun systemShareRequiresChoosingARecipientAndCheckingTheirCodeAgain() {
+        val peer = IdentityCard(peerId = "peer", displayName = "Test peer")
+        val session = GazeSession(sessionId = "session", peerId = peer.peerId, peerName = peer.displayName, sigil = "◇")
+        val sessions = mapOf(peer.peerId to session)
+        val paired = GazeDropUiState(
+            peers = RadarLayoutEngine.buildPlacements(listOf(peer), sessions, peer.peerId),
+            selectedPeerId = peer.peerId, sessions = sessions, confirmedSessionId = session.sessionId,
+        )
+        val shared = paired.beginSystemShare()
+        assertNull(shared.selectedPeer)
+        assertNull(shared.activeSessionForSelected)
+        assertNull(shared.confirmedSessionId)
+        assertFalse(shared.peers.single().isSelected)
+        assertFalse(shared.beamArc.active)
+        assertEquals(session, shared.copy(selectedPeerId = peer.peerId).activeSessionForSelected)
+        assertEquals(2L, shared.beginSystemShare().systemShareRevision)
+    }
+
     @Test
     fun lanHostGuardAllowsPrivateAndRejectsPublicOrSpoofedHosts() {
         assertTrue(LanHostGuard.isAllowedLanOrLoopbackUrl("http://127.0.0.1:9499/api/v1/peers"))
