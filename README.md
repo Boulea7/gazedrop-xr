@@ -39,12 +39,23 @@ adb -s SERIAL reverse --no-rebind tcp:9499 tcp:24997
 adb -s SERIAL shell am start -n dev.gazedrop.xr/.platform.LaunchActivity
 ```
 
-只使用 USB 隧道时，Mac 向头显发文件还需要 `adb -s SERIAL forward --no-rebind tcp:24998 tcp:9498`。在头显上打开 GazeDrop 后，下列命令把已选头显的本机转发地址登记到 Mac 的附近设备列表。然后从网页点选该设备并核对双方的配对码。
+只使用 USB 隧道时，先运行 `adb -s SERIAL forward --no-rebind tcp:24998 tcp:9498`，再在所选头显上打开 GazeDrop。以下命令在前台每 30 秒为同一台头显续约。保持终端运行，在 Mac 网页点选头显并核对双方的配对码。按 Ctrl-C 停止续约，USB 登记会在最后一次续约后 90 秒到期。
 
-```sh
-curl -fsS http://127.0.0.1:24998/api/v1/self |
-  jq -e 'select(.device_kind == "pico-space-pro") | {peer_id, display_name, device_kind, addresses: ["127.0.0.1"], port: 24998}' |
-  curl -fsS -H 'Content-Type: application/json' --data-binary @- http://127.0.0.1:9499/api/v1/peers/announce > /dev/null
+```bash
+(
+  set -e -o pipefail
+  headset=http://127.0.0.1:24998/api/v1/self
+  registry=http://127.0.0.1:9499/api/v1/peers/announce
+  peer_id=$(curl -fsS --max-time 5 "$headset" | jq -er 'select(.device_kind == "pico-space-pro") | .peer_id | strings | select(length > 0)')
+  while true; do
+    card=$(curl -fsS --max-time 5 "$headset" | jq -ce --arg id "$peer_id" '
+      select(.device_kind == "pico-space-pro" and .peer_id == $id) |
+      {peer_id, display_name, device_kind, addresses: ["127.0.0.1"], port: 24998}')
+    test -n "$card"
+    curl -fsS --max-time 5 -H 'Content-Type: application/json' --data-binary "$card" "$registry" > /dev/null
+    sleep 30
+  done
+)
 ```
 
 调试包和发布包均支持同一受信任局域网的 mDNS 设备或回环隧道。客户端在连接前校验私有目标地址，传输期间固定该地址。传输协议 v1 使用 HTTP、临时 X25519 配对和 SHA-256 文件校验。需要链路加密时，请使用已加密的可信隧道。
