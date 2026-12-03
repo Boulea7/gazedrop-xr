@@ -37,15 +37,19 @@ export function pairingText({ sigil, sigil_symbols: symbols }: PairingFields) {
     ? symbols.join(' ') : ''
 }
 
-export function pairingDescription(fields: PairingFields, locale: Locale) {
+export function pairingShapes(fields: PairingFields) {
   const symbols = Array.from(glyph(pairingText(fields)))
   const entries = symbols.map((s) => byGlyph.get(s)).filter((entry) => entry !== undefined)
   // A label must describe exactly what both people see, including any repeated symbols.
   if (symbols.length !== 4 || entries.length !== 4 || !matchesIfPresent(fields.sigil_symbols, symbols, glyph) ||
-      !matchesIfPresent(fields.sigil_names, entries.map((entry) => entry[1]))) {
-    return locale === 'zh-CN' ? '配对码的符号名称无法核对，请对照两台设备上的符号。' :
-      'Pairing code names unavailable. Compare the symbols on both devices.'
-  }
+      !matchesIfPresent(fields.sigil_names, entries.map((entry) => entry[1]))) return undefined
+  return entries
+}
+
+export function pairingDescription(fields: PairingFields, locale: Locale) {
+  const entries = pairingShapes(fields)
+  if (!entries) return locale === 'zh-CN' ? '配对码的符号名称无法核对，请对照两台设备上的符号。' :
+    'Pairing code names unavailable. Compare the symbols on both devices.'
   return locale === 'zh-CN' ? '配对码，从左到右，' + entries.map((entry) => entry[2]).join('、') + '。' :
     'Pairing code, left to right, ' + entries.map((entry) => entry[3]).join(', ') + '.'
 }

@@ -102,7 +102,8 @@ internal fun IncomingRequest(
 ) {
     val file = item.transfer
     val sender = item.sender.displayName.ifBlank { locale.text("附近设备", "Nearby device") }
-    val name = file?.filename ?: item.capsule?.repoName?.takeIf { it.isNotBlank() }
+    val name = if (item.kind == "text_excerpt") locale.text("文字摘录", "Text excerpt")
+        else file?.filename ?: item.capsule?.repoName?.takeIf { it.isNotBlank() }
         ?: locale.text("上下文文件", "Context file")
     val shape = RoundedCornerShape(GazeDropTokens.InnerRadius)
     Column(
@@ -117,6 +118,7 @@ internal fun IncomingRequest(
                 file?.let { DetailText(formatByteSize(it.totalBytes)) }
             }
         }
+        if (item.kind == "text_excerpt" && item.capsule != null) ExcerptBody(item.capsule.summary)
         if (item.sigil.isNotBlank()) {
             PairingCode(item.sigil, item.sigilSymbols, item.sigilNames, locale)
         }

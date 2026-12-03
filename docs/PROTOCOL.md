@@ -375,6 +375,37 @@ GazeDrop XR enforces a strict **Zero Silent Execution** security boundary for al
 
 ---
 
+### Hand-selected text excerpts
+
+Before sending any body, the client reads `GET /api/v1/self` from the exact paired destination and requires both its expected `peer_id` and an advertised `text_excerpt` capability. The peer-only relay passes through this capability only when the upstream advertises it. Legacy peers without the capability receive no excerpt body.
+
+Clients use `POST /api/v1/capsules/text-excerpt` only after the user selects a paired recipient and accepts a preview of the selected text. The envelope has exactly four values across its two objects. Both `Authorization: Bearer <pairing-token>` and `X-GazeDrop-Session` must identify that same active pairing.
+
+```json
+{
+  "kind": "text_excerpt",
+  "session_id": "<original pairing ID>",
+  "capsule": {
+    "id": "cc0b7800-6726-4ccc-8a00-e61787ccd9dd",
+    "summary": "Meeting notes\nConfirm the draft tomorrow."
+  }
+}
+```
+
+The client generates a new canonical lowercase UUIDv4 for each confirmed share. The input and the redacted preview both fit in 4,096 UTF-8 bytes. The server accepts up to 32 KiB of `application/json`, including JSON escapes. It requires nonblank text, allows tabs and CR/LF, rejects other ISO control characters, keeps whitespace and line endings, and rejects text that would still change under `RedactText`. Unknown, duplicate, or missing fields are rejected. A duplicate retained capsule ID returns `409` without creating another item. A receiver accepts up to 64 pending items and up to 256 excerpt records in total. A full inbox returns `429` while continuing to process existing decisions. A receiver that does not implement this route returns `404` or `405`. The sender keeps its draft and never retries the legacy general-purpose capsule route.
+
+A successful POST returns `202` and only the following values. A pending receipt confirms delivery to the consent inbox. An older implementation which acknowledges delivery but cannot return a final receipt leaves the save outcome unknown.
+
+```json
+{"id":"<receiver inbox ID>","kind":"capsule","session_id":"<original pairing ID>","capsule_id":"cc0b7800-6726-4ccc-8a00-e61787ccd9dd","status":"pending_approval"}
+```
+
+`GET /api/v1/capsules/{id}/receipt` returns the same five fields and one of `pending_approval`, `saved`, or `rejected`. It requires the same pairing token and session header plus `X-GazeDrop-Capsule-ID` with the original UUID. Invalid or expired credentials return `401`. Another valid pairing or incorrect item association returns `404`. Excerpt receipts exist in memory for this daemon process and can only be read while the original pairing is active. Private pending excerpts expire after 24 hours without a decision. Final metadata expires after one hour. Either decision immediately releases the staged text. Expiration removes no user-saved file.
+
+The owner's inbox identifies these entries with `purpose: "text_excerpt"` and keeps `capsule_id` and the authenticated peer identity through the decision. The receiver can explicitly save to a private `<inbox-id>.txt` with the exact preview bytes, or reject and discard the body without writing a file. A save receipt is issued after the write succeeds. Dispatch and target-agent parameters are refused for this item. The restricted peer relay exposes the excerpt endpoint and the original sender's receipt. General-purpose legacy capsule submission and owner controls keep their existing access rules.
+
+---
+
 ## 7. Kiroshi Optical World / Object Scan API
 
 `POST /api/v1/scan/analyze` provides local-control optical inspection for PICO Space Pro passthrough captures, CLI images, and MCP tool calls.
@@ -453,6 +484,8 @@ GazeDrop XR enforces a strict **Zero Silent Execution** security boundary for al
 | `PUT /api/v1/transfers/{id}/chunk?offset=N` | Paired session | `200` | Write chunk at byte offset `N` -> `TransferRecord` |
 | `POST /api/v1/transfers/{id}/complete` | Paired session | `200` | Verify SHA-256 & finalize chunked transfer (`422` on mismatch) |
 | `GET /api/v1/transfers/{id}/receipt` | Original paired session | `200` | Receiver decision and verified file metadata |
+| `POST /api/v1/capsules/text-excerpt` | Original paired sender | `202` | Stage the previewed 4,096-byte text for local save or rejection |
+| `GET /api/v1/capsules/{id}/receipt` | Original paired sender plus capsule ID | `200` | Minimal text delivery and save/reject status |
 | `POST /api/v1/capsules/receive` | Paired session* | `202` | Stage sanitized `.agctx.json` capsule as `pending_approval` -> `InboxItem` |
 
 \* A legacy context capsule submitted by the loopback owner still enters the local approval inbox.

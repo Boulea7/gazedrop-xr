@@ -64,21 +64,24 @@ internal fun OutgoingDelivery.statusTitle(locale: AppLocale): String = when (fai
     DeliveryFailure.FILE_UNREADABLE -> locale.text("无法读取所选文件", "File could not be read")
     DeliveryFailure.FILE_TOO_LARGE -> locale.text("文件超过大小上限", "File is too large")
     DeliveryFailure.PAIRING_EXPIRED -> locale.text("需要重新配对", "Pairing expired")
+    DeliveryFailure.EXCERPT_UNSUPPORTED -> locale.text("此接收端不支持摘录", "This device does not support text excerpts")
     else -> phase.title(locale)
 }
 
 private fun OutgoingDelivery.receiptNote(locale: AppLocale): String? = when (phase) {
     DeliveryPhase.PREPARING -> locale.text("正在读取文件并计算校验值。", "Reading the file and calculating its checksum.")
-    DeliveryPhase.TRANSFERRING -> locale.text("正在传送文件数据。", "Transferring file data.")
+    DeliveryPhase.TRANSFERRING -> if (isExcerpt) locale.text("正在发送预览中的文字。", "Sending the reviewed text.")
+        else locale.text("正在传送文件数据。", "Transferring file data.")
     DeliveryPhase.VERIFYING -> locale.text("文件已发出，正在等待接收设备校验。", "The file was sent. Waiting for the receiving device to verify it.")
-    DeliveryPhase.AWAITING_DECISION -> locale.text("文件已送达，对方可以选择保存或拒绝。", "The file arrived. The recipient can save or decline it.")
-    DeliveryPhase.RECEIPT_UNAVAILABLE -> locale.text("文件已送达。连接恢复后，将继续查询保存结果。", "The file arrived. Receipt checks resume when the connection returns.")
+    DeliveryPhase.AWAITING_DECISION -> locale.text("已送达，对方可以选择保存或拒绝。", "Delivered. The recipient can save or decline.")
+    DeliveryPhase.RECEIPT_UNAVAILABLE -> locale.text("已送达。连接恢复后，将继续查询保存结果。", "Delivered. Receipt checks resume when the connection returns.")
     DeliveryPhase.DELIVERED -> locale.text("接收设备仅提供送达回执。可在对方收件箱核实保存结果。", "This receiver reports delivery only. Check its inbox for the save status.")
     DeliveryPhase.SAVED, DeliveryPhase.DECLINED -> null
     DeliveryPhase.FAILED -> when (failure) {
         DeliveryFailure.FILE_UNREADABLE -> locale.text("请在文件选择器中重新选择一份可读取的文件。", "Choose a readable file in the file picker.")
         DeliveryFailure.FILE_TOO_LARGE -> locale.text("单个文件最大为 2 GiB。请选择较小的文件。", "Choose a file of 2 GiB or less.")
         DeliveryFailure.PAIRING_EXPIRED -> locale.text("再次核对接收设备的配对码即可发送。", "Verify the recipient’s pairing code again to send.")
+        DeliveryFailure.EXCERPT_UNSUPPORTED -> locale.text("草稿已保留，可以选择另一台接收设备。", "Your draft is available. You can choose another recipient.")
         else -> locale.text("请先查看对方的收件箱，再决定是否重试。", "Check the receiving inbox before retrying.")
     }
     DeliveryPhase.UNKNOWN -> locale.text("请在接收设备的收件箱核实结果。", "Check the file in the receiving inbox.")

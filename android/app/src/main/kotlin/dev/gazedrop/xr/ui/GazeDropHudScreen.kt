@@ -186,7 +186,7 @@ private fun SendPane(state: GazeDropUiState, controller: GazeDropController) {
     val verified = session != null && state.confirmedSessionId == session.sessionId
     val progress = state.currentOutgoing
     if (progress != null) {
-        val preview = remember(progress.attemptId) { state.pickedFile }
+        val preview = remember(progress.attemptId) { state.pickedFile.takeUnless { progress.isExcerpt } }
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
             Column(Modifier.widthIn(max = 704.dp).fillMaxWidth().padding(vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -195,21 +195,37 @@ private fun SendPane(state: GazeDropUiState, controller: GazeDropController) {
                     if (progress.canCheckReceipt || progress.isCheckingReceipt) ReceiptCheckAction(progress, locale, controller::checkReceipt)
                     if (progress.canRetry && verified && progress.failure != DeliveryFailure.FILE_TOO_LARGE) {
                         FileAction(locale.text("重试发送", "Retry sending"), { controller.retryOutgoing(progress.attemptId) })
+                    } else if (progress.isExcerpt && progress.phase == DeliveryPhase.FAILED) {
+                        FileAction(locale.text("返回摘录草稿", "Return to excerpt"), controller::returnToFileDraft)
                     } else if (progress.phase == DeliveryPhase.FAILED && state.pickedFile != null &&
                         progress.failure != DeliveryFailure.FILE_TOO_LARGE && progress.failure != DeliveryFailure.FILE_UNREADABLE) {
                         FileAction(locale.text("选择接收设备", "Choose a recipient"), controller::returnToFileDraft)
                     }
                     if (!state.isUploading) {
                         FileAction(locale.text("选择下一个文件", "Choose another file"), controller::requestPickLocalFile)
+                        if (!progress.isExcerpt || progress.phase != DeliveryPhase.FAILED)
+                            FileAction(locale.text("分享摘录", "Share an excerpt"), { controller.setExcerptMode(true) })
                     }
                 }
             }
         }
         return
     }
-    Text(locale.text("文件投送", "Send a file"), color = Colors.Ink, fontSize = 34.sp, fontWeight = FontWeight.SemiBold)
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(if (state.composingExcerpt) locale.text("分享摘录", "Share an excerpt") else locale.text("文件投送", "Send a file"),
+            modifier = Modifier.weight(1f), color = Colors.Ink, fontSize = 34.sp, fontWeight = FontWeight.SemiBold)
+        FileAction(if (state.composingExcerpt) locale.text("切换到文件", "Switch to file") else locale.text("分享摘录", "Share an excerpt"),
+            { controller.setExcerptMode(!state.composingExcerpt) })
+    }
     @Composable fun Files(modifier: Modifier) {
         Column(modifier, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            if (state.composingExcerpt) {
+                ExcerptComposer(locale, state.excerptDraft, receiver?.displayName?.takeIf { verified }, controller::editExcerpt,
+                    controller::previewExcerpt) { preview ->
+                    if (receiver != null && session != null) controller.sendExcerpt(preview, receiver.peerId, session.sessionId)
+                }
+                return@Column
+            }
             FileSelection(state.pickedFile, locale, !state.isUploading, controller::requestPickLocalFile)
             if (verified && state.pickedFile != null && receiver != null) {
                 FileAction(locale.text("发送给 ${receiver.displayName}", "Send to ${receiver.displayName}"),
@@ -337,7 +353,16 @@ private fun PeerRow(peer: RadarPeerPlacement, locale: AppLocale, selected: Boole
 @Composable
 private fun InboxPane(state: GazeDropUiState, controller: GazeDropController) {
     val locale = state.locale
-    SectionTitle(locale.text("收件箱", "Inbox"))
+    var savedOpen by remember { mutableStateOf(false) }
+    if (savedOpen) {
+        SavedExcerpts(controller, locale) { savedOpen = false }
+        return
+    }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween) {
+        SectionTitle(locale.text("收件箱", "Inbox"))
+        FileAction(locale.text("已存摘录", "Saved excerpts"), { savedOpen = true })
+    }
     state.incomingProgress.forEach { progress ->
         key(progress.transferId) { IncomingTransferCard(progress, locale) }
     }
@@ -360,8 +385,13 @@ private fun InboxPane(state: GazeDropUiState, controller: GazeDropController) {
                     onSave = { controller.approveConsentItem(item) }, onReject = { controller.rejectConsentItem(item) })
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    DetailText(item.transfer?.filename ?: item.capsule?.repoName ?: locale.text("上下文文件", "Context file"), Colors.Ink)
-                    DetailText(if (item.status == "saved" && item.transfer != null)
+                    val excerpt = item.kind == "text_excerpt"
+                    val title = if (excerpt) locale.text("文字摘录", "Text excerpt") else item.transfer?.filename ?:
+                        item.capsule?.repoName?.takeIf { it.isNotBlank() } ?: locale.text("上下文文件", "Context file")
+                    DetailText(title, Colors.Ink)
+                    if (excerpt && item.status == "saved" && item.capsule != null) {
+                        SavedExcerptBody(item.capsule.summary, locale)
+                    } else DetailText(if (item.status == "saved" && item.transfer != null)
                         locale.text("已保存至 下载 / GazeDrop", "Saved to Downloads / GazeDrop")
                     else incomingStatus(item.status, locale))
                 }

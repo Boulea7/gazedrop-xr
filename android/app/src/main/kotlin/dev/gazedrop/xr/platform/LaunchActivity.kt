@@ -10,9 +10,9 @@ import android.os.Process
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.core.content.IntentCompat
 import androidx.core.os.BundleCompat
 import com.pico.spatial.ui.platform.stub.SpatialLaunchActivity
+import dev.gazedrop.xr.network.GazeDropJsonCodec
 import dev.gazedrop.xr.state.GazeDropController
 
 class LaunchActivity : SpatialLaunchActivity(), ActivityBridge.Host {
@@ -34,6 +34,7 @@ class LaunchActivity : SpatialLaunchActivity(), ActivityBridge.Host {
             BundleCompat.getParcelable(savedInstanceState, "shareDraft", Uri::class.java)?.let {
                 controller.prepareSharedFile(it.takeIf(::canReadSharedUri))
             }
+            if (savedInstanceState.getBoolean("pendingSharedExcerpt")) handleLaunchIntent(intent)
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -60,7 +61,14 @@ class LaunchActivity : SpatialLaunchActivity(), ActivityBridge.Host {
     override fun onSaveInstanceState(outState: Bundle) {
         val state = GazeDropController.getInstance(this).state.value
         if (intent?.action == Intent.ACTION_SEND && !state.isUploading) {
-            outState.putParcelable("shareDraft", state.pickedFile?.uri)
+            if (state.composingExcerpt) {
+                // The system still owns the original share. Keep its text out of saved-instance storage.
+                val original = intent?.let { explicitIntentShare(it, ::canReadSharedUri) as? ExplicitShare.Text }
+                val matches = original?.let { GazeDropJsonCodec.previewExcerpt(it.value)?.first == state.excerptDraft.text } == true
+                outState.putBoolean("pendingSharedExcerpt", matches && state.currentOutgoing == null)
+            } else {
+                outState.putParcelable("shareDraft", state.pickedFile?.uri)
+            }
         }
         super.onSaveInstanceState(outState)
     }
@@ -68,14 +76,11 @@ class LaunchActivity : SpatialLaunchActivity(), ActivityBridge.Host {
     private fun handleLaunchIntent(intent: Intent?) {
         val controller = GazeDropController.getInstance(this)
         when (intent?.action) {
-            Intent.ACTION_SEND -> controller.prepareSharedFile(runCatching {
-                val stream = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
-                val clip = intent.clipData
-                if (clip != null && clip.itemCount != 1) return@runCatching null
-                val attached = clip?.getItemAt(0)?.uri
-                if (stream != null && attached != null && stream != attached) return@runCatching null
-                (stream ?: attached)?.takeIf(::canReadSharedUri)
-            }.getOrNull())
+            Intent.ACTION_SEND -> when (val shared = explicitIntentShare(intent, ::canReadSharedUri)) {
+                is ExplicitShare.File -> controller.prepareSharedFile(shared.uri)
+                is ExplicitShare.Text -> controller.prepareSharedExcerpt(shared.value)
+                null -> controller.reportInvalidShare()
+            }
             else -> controller.handleDeepLink(intent?.data)
         }
     }

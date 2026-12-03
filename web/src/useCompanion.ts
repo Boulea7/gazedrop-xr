@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { GazeDropDaemonClient } from './api/client'
 import type { GazeSession, IdentityCard, InboxItem, PeersSnapshot, TransferRecord, WsEnvelope } from './protocol/types'
+import { isTextExcerpt } from './textExcerpt'
 import { mergeTransfer } from './transferState'
 import { pairingText } from './PairingCode'
 
@@ -40,7 +41,12 @@ function updateSnapshot(state: PeersSnapshot, event: WsEnvelope): PeersSnapshot 
   }
   if (type === 'inbox.expired') {
     const { id, transfer_id } = payload as { id?: string; transfer_id?: string }
-    if (!id || !transfer_id) return state
+    if (!id) return state
+    if (transfer_id === undefined) {
+      const match = state.inbox?.find((item) => item.id === id && isTextExcerpt(item) && item.capsule_id)
+      return match ? { ...state, inbox: state.inbox?.filter((item) => item !== match) } : state
+    }
+    if (!transfer_id) return state
     const match = state.inbox?.find((item) => item.id === id && item.transfer?.transfer_id === transfer_id &&
       item.transfer.direction === 'receive')
     if (!match) return state

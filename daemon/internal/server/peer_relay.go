@@ -20,7 +20,7 @@ var relayRequestHeaders = []string{
 	"Content-Type", "Authorization", "X-GazeDrop-Token", "X-GazeDrop-Session",
 	"X-GazeDrop-Transfer-ID", "X-GazeDrop-Filename", "X-GazeDrop-Filename-UTF8",
 	"X-GazeDrop-Mime", "X-GazeDrop-Size", "X-GazeDrop-SHA256", "X-GazeDrop-Kind",
-	"X-GazeDrop-Require-Consent",
+	"X-GazeDrop-Require-Consent", capsuleIDHeader,
 }
 
 // Keep interim responses and trailers in a private header map. ReverseProxy can
@@ -64,6 +64,12 @@ func allowedPeerRequest(r *http.Request) bool {
 		return r.Method == http.MethodGet && u.RawQuery == ""
 	case "/api/v1/handshake/init", "/api/v1/handshake/confirm", "/api/v1/transfers/init", "/api/v1/transfers/upload":
 		return r.Method == http.MethodPost && u.RawQuery == ""
+	}
+	if u.Path == textExcerptPath {
+		return r.Method == http.MethodPost && u.RawQuery == ""
+	}
+	if textReceiptPath.MatchString(u.Path) {
+		return r.Method == http.MethodGet && u.RawQuery == ""
 	}
 	parts := relayTransferPath.FindStringSubmatch(u.Path)
 	if len(parts) == 0 {
@@ -112,8 +118,12 @@ func NewPeerRelay(listenAddr, upstreamAddr string) (http.Handler, error) {
 			pr.Out.Host = "peer.gazedrop.invalid"
 			headers := make(http.Header)
 			isTransfer := strings.HasPrefix(pr.In.URL.Path, "/api/v1/transfers/")
+			isExcerpt := pr.In.URL.Path == textExcerptPath || textReceiptPath.MatchString(pr.In.URL.Path)
 			for _, key := range relayRequestHeaders {
-				if !isTransfer && key != "Content-Type" {
+				if key == capsuleIDHeader && (!isExcerpt || pr.In.Method != http.MethodGet) {
+					continue
+				}
+				if !isTransfer && key != "Content-Type" && !(isExcerpt && (key == "Authorization" || key == "X-GazeDrop-Session" || key == capsuleIDHeader)) {
 					continue
 				}
 				if value := pr.Out.Header.Get(key); value != "" {
@@ -129,9 +139,19 @@ func NewPeerRelay(listenAddr, upstreamAddr string) (http.Handler, error) {
 			if resp.StatusCode < 200 || (resp.StatusCode >= 300 && resp.StatusCode < 400) {
 				return errors.New("unexpected relay response")
 			}
+			if resp.Request.URL.Path == textExcerptPath || textReceiptPath.MatchString(resp.Request.URL.Path) {
+				if err := filterTextRelayResponse(resp); err != nil {
+					return err
+				}
+			}
 			mediaType, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 			if err != nil || mediaType != "application/json" {
 				return errors.New("unexpected relay response format")
+			}
+			if resp.Request.URL.Path == "/api/v1/self" && resp.StatusCode == http.StatusOK {
+				if err := filterRelayIdentity(resp); err != nil {
+					return err
+				}
 			}
 			resp.Header = http.Header{"Content-Type": []string{"application/json; charset=utf-8"}, "X-Content-Type-Options": []string{"nosniff"}}
 			resp.Trailer = nil
@@ -158,6 +178,13 @@ func NewPeerRelay(listenAddr, upstreamAddr string) (http.Handler, error) {
 		for _, key := range relayRequestHeaders {
 			if len(r.Header.Values(key)) > 1 {
 				http.Error(w, "repeated protocol header", http.StatusBadRequest)
+				return
+			}
+		}
+		if r.URL.Path == textExcerptPath || textReceiptPath.MatchString(r.URL.Path) {
+			var ok bool
+			r, ok = prepareTextRelay(w, r)
+			if !ok {
 				return
 			}
 		}

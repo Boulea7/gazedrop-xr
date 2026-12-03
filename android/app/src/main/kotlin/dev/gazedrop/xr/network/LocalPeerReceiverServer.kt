@@ -6,6 +6,7 @@ import android.os.Environment
 import android.provider.MediaStore
 import dev.gazedrop.xr.crypto.X25519CyberSigil
 import dev.gazedrop.xr.model.CapsuleSender
+import dev.gazedrop.xr.model.ContextCapsule
 import dev.gazedrop.xr.model.GazeSession
 import dev.gazedrop.xr.model.IdentityCard
 import dev.gazedrop.xr.model.InboxItem
@@ -50,6 +51,7 @@ class LocalPeerReceiverServer internal constructor(
     private val onSessionEstablished: (GazeSession) -> Unit,
     private val onIncomingConsentItem: (InboxItem) -> Unit,
     private val onIncomingProgress: (String, IncomingFileProgress?) -> Unit = { _, _ -> },
+    private val clock: () -> Instant = { Instant.now() },
 ) {
     constructor(
         context: Context,
@@ -74,6 +76,12 @@ class LocalPeerReceiverServer internal constructor(
     private val staging = IncomingFileStaging(stagingDirectory)
     private val pendingFiles = ConcurrentHashMap<String, PendingFile>()
     private val receipts = ConcurrentHashMap<String, TransferRecord>()
+    private data class ExcerptKey(val sessionId: String, val capsuleId: String)
+    private data class ExcerptReceipt(
+        val itemId: String, val senderTokenHash: String?, val retainUntil: Instant, val status: String = "pending_approval",
+    )
+    private val excerptReceipts = mutableMapOf<ExcerptKey, ExcerptReceipt>()
+
     private var serverSocket: ServerSocket? = null
     private var acceptJob: Job? = null
 
@@ -155,7 +163,11 @@ class LocalPeerReceiverServer internal constructor(
                 if (++headerCount > 96) return writeJsonResponse(output, 400, """{"error":"invalid_headers"}""")
                 val colon = line.indexOf(':')
                 if (colon > 0) {
-                    headers[line.substring(0, colon).trim().lowercase()] = line.substring(colon + 1).trim()
+                    val key = line.substring(0, colon).trim().lowercase()
+                    if (key in setOf("authorization", "content-length", "x-gazedrop-session", "x-gazedrop-capsule-id") && key in headers) {
+                        return writeJsonResponse(output, 400, """{"error":"repeated_header"}""")
+                    }
+                    headers[key] = line.substring(colon + 1).trim()
                 }
             }
             val contentLength = headers["content-length"]?.toLongOrNull() ?: -1L
@@ -179,9 +191,35 @@ class LocalPeerReceiverServer internal constructor(
                     handleHandshakeConfirm(bodyBytes, output)
                 }
 
-                method == "POST" && path == "/api/v1/capsules/receive" -> {
-                    val bodyBytes = readFixedBytes(input, contentLength.coerceAtMost(2 * 1024 * 1024L))
-                    handleReceiveCapsule(headers, bodyBytes, output)
+                method == "POST" && parts[1] == "/api/v1/capsules/text-excerpt" -> {
+                    val session = authenticatedSession(headers["x-gazedrop-session"].orEmpty(), headers)
+                        ?: return writeJsonResponse(output, 403, """{"error":"invalid_session_token"}""")
+                    if (headers["content-type"]?.substringBefore(';')?.trim()?.lowercase() != "application/json") {
+                        return writeJsonResponse(output, 415, """{"error":"json_required"}""")
+                    }
+                    if (contentLength !in 1L..GazeDropJsonCodec.excerptEnvelopeBytes.toLong()) {
+                        return writeJsonResponse(output, 413, """{"error":"excerpt_size"}""")
+                    }
+                    val capsule = runCatching {
+                        GazeDropJsonCodec.decodeManualExcerpt(
+                            GazeDropJsonCodec.excerptObject(readFixedBytes(input, contentLength)), session.sessionId,
+                        )
+                    }.getOrNull() ?: return writeJsonResponse(output, 400, """{"error":"invalid_excerpt"}""")
+                    receiveExcerpt(session, capsule, output)
+                }
+
+                method == "GET" && parts[1] == path && path.startsWith("/api/v1/capsules/") && path.endsWith("/receipt") -> {
+                    val id = path.removePrefix("/api/v1/capsules/").removeSuffix("/receipt")
+                    val session = authenticatedSession(headers["x-gazedrop-session"].orEmpty(), headers)
+                        ?: return writeJsonResponse(output, 403, """{"error":"invalid_session_token"}""")
+                    val capsuleId = headers["x-gazedrop-capsule-id"].orEmpty()
+                    val key = ExcerptKey(session.sessionId, capsuleId)
+                    val receipt = synchronized(excerptReceipts) { excerptReceipts[key] }
+                    if (!GazeDropJsonCodec.excerptInboxId.matches(id) || !GazeDropJsonCodec.isExcerptId(capsuleId) ||
+                        receipt == null || receipt.itemId != id || receipt.senderTokenHash == null ||
+                        !constantTimeEquals(receipt.senderTokenHash, tokenDigest(session))
+                    ) return writeJsonResponse(output, 404, """{"error":"receipt_not_found"}""")
+                    writeExcerptReceipt(output, key, receipt, 200)
                 }
 
                 method == "GET" && path.startsWith("/api/v1/transfers/") && path.endsWith("/receipt") -> {
@@ -236,7 +274,7 @@ class LocalPeerReceiverServer internal constructor(
             )
         }.getOrNull() ?: return writeJsonResponse(output, 400, """{"error":"ecdh_failed"}""")
 
-        val now = Instant.now()
+        val now = clock()
         val expiresAt = now.plusSeconds(ttlSec.toLong()).toString()
         val self = selfProvider()
 
@@ -308,39 +346,60 @@ class LocalPeerReceiverServer internal constructor(
         writeJsonResponse(output, 200, respJson)
     }
 
-    private fun handleReceiveCapsule(headers: Map<String, String>, bodyBytes: ByteArray, output: OutputStream) {
-        val reqObj = runCatching {
-            GazeDropJsonCodec.json.parseToJsonElement(bodyBytes.toString(Charsets.UTF_8)).jsonObject
-        }.getOrNull() ?: return writeJsonResponse(output, 400, """{"error":"invalid_json"}""")
+    /** A failed private save leaves the receipt pending so the owner can retry. */
+    fun recordExcerptDecision(
+        itemId: String,
+        capsuleId: String,
+        saved: Boolean,
+        beforeCommit: () -> Unit = {},
+    ): Boolean = synchronized(excerptReceipts) {
+        pruneExcerptReceipts()
+        val entry = excerptReceipts.entries.firstOrNull { it.value.itemId == itemId && it.key.capsuleId == capsuleId }
+            ?: return@synchronized false
+        if (entry.value.status != "pending_approval") return@synchronized false
+        beforeCommit()
+        entry.setValue(entry.value.copy(status = if (saved) "saved" else "rejected", retainUntil = clock().plusSeconds(3600)))
+        true
+    }
 
-        val sessionId = headers["x-gazedrop-session"]
-            ?: reqObj["session_id"]?.jsonPrimitive?.content.orEmpty()
-        val session = authenticatedSession(sessionId, headers)
-            ?: return writeJsonResponse(output, 403, """{"error":"invalid_session_token"}""")
+    private fun receiveExcerpt(session: GazeSession, capsule: ContextCapsule, output: OutputStream) {
+        val key = ExcerptKey(session.sessionId, capsule.id)
+        val receipt = synchronized(excerptReceipts) {
+            if (key in excerptReceipts) return writeJsonResponse(output, 409, """{"error":"duplicate_excerpt"}""")
+            if (excerptReceipts.size >= 256 || excerptReceipts.values.count { it.status == "pending_approval" } >= 64) {
+                return writeJsonResponse(output, 429, """{"error":"inbox_full"}""")
+            }
+            val pending = ExcerptReceipt("hd-${UUID.randomUUID()}", tokenDigest(session), clock().plusSeconds(24 * 3600L))
+            val item = InboxItem(
+                id = pending.itemId, kind = "text_excerpt", status = pending.status,
+                capsuleId = capsule.id, sessionId = session.sessionId, sigil = session.sigil,
+                sigilSymbols = session.sigilSymbols, sigilNames = session.sigilNames,
+                sender = CapsuleSender(peerId = session.peerId, displayName = session.peerName, deviceKind = session.peerKind),
+                capsule = capsule, receivedAt = Instant.now().toString(), isLocalHeadsetInbox = true,
+            )
+            excerptReceipts[key] = pending
+            try {
+                onIncomingConsentItem(item)
+            } catch (_: Exception) {
+                excerptReceipts.remove(key)
+                return writeJsonResponse(output, 500, """{"error":"inbox_unavailable"}""")
+            }
+            pending
+        }
+        writeExcerptReceipt(output, key, receipt, 202)
+    }
 
-        val capsuleObj = reqObj["capsule"]?.jsonObject ?: reqObj
-        val capsule = GazeDropJsonCodec.parseContextCapsule(capsuleObj)
-        val itemId = "hd-${UUID.randomUUID().toString().take(10)}"
-        val item = InboxItem(
-            id = itemId,
-            kind = "capsule",
-            status = "pending_approval",
-            sessionId = sessionId,
-            sigil = session.sigil,
-            sigilSymbols = session.sigilSymbols,
-            sigilNames = session.sigilNames,
-            sender = capsule.sender.copy(
-                peerId = session.peerId,
-                displayName = session.peerName,
-                deviceKind = session.peerKind,
-                sigil = session.sigil,
-            ),
-            capsule = capsule,
-            receivedAt = Instant.now().toString(),
-            isLocalHeadsetInbox = true,
-        )
-        onIncomingConsentItem(item)
-        writeJsonResponse(output, 200, """{"id":"$itemId","status":"pending_approval","sigil":"${item.sigil}"}""")
+    private fun tokenDigest(session: GazeSession): String = X25519CyberSigil.sha256Hex(session.sessionToken.toByteArray(Charsets.UTF_8))
+
+    private fun writeExcerptReceipt(output: OutputStream, key: ExcerptKey, receipt: ExcerptReceipt, code: Int) {
+        val body = buildJsonObject {
+            put("id", receipt.itemId)
+            put("kind", "capsule")
+            put("session_id", key.sessionId)
+            put("capsule_id", key.capsuleId)
+            put("status", receipt.status)
+        }
+        writeJsonResponse(output, code, body.toString())
     }
 
     private fun handleReceiveUpload(
@@ -446,13 +505,28 @@ class LocalPeerReceiverServer internal constructor(
     }
 
     private fun isCurrent(session: GazeSession): Boolean =
-        Instant.parse(session.expiresAt).isAfter(Instant.now())
+        Instant.parse(session.expiresAt).isAfter(clock())
 
     private fun pruneExpiredSessions() {
         sessions.forEach { (id, active) ->
             if (!isCurrent(active.session)) sessions.remove(id, active)
         }
         receipts.entries.removeIf { !sessions.containsKey(it.value.sessionId) }
+        synchronized(excerptReceipts) { pruneExcerptReceipts() }
+    }
+
+    // Holds only receipt metadata. User-approved private files have an independent lifetime.
+    private fun pruneExcerptReceipts() {
+        val now = clock()
+        val entries = excerptReceipts.iterator()
+        while (entries.hasNext()) {
+            val entry = entries.next()
+            if (!entry.value.retainUntil.isAfter(now)) entries.remove()
+            else if (entry.value.senderTokenHash != null) {
+                val live = sessions[entry.key.sessionId]?.session
+                if (live == null || !isCurrent(live)) entry.setValue(entry.value.copy(senderTokenHash = null))
+            }
+        }
     }
 
     private fun authenticatedSession(sessionId: String, headers: Map<String, String>): GazeSession? {
@@ -506,6 +580,12 @@ class LocalPeerReceiverServer internal constructor(
     private fun writeJsonResponse(output: OutputStream, statusCode: Int, jsonBody: String) {
         val reason = when (statusCode) {
             200 -> "OK"
+            202 -> "Accepted"
+            409 -> "Conflict"
+            413 -> "Payload Too Large"
+            415 -> "Unsupported Media Type"
+            429 -> "Too Many Requests"
+            500 -> "Internal Server Error"
             400 -> "Bad Request"
             403 -> "Forbidden"
             404 -> "Not Found"

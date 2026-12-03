@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { ChevronLeft, Glasses, Monitor, TabletSmartphone } from 'lucide-react'
 import { FileDrop, FileGlyph, formatFileSize } from './FileDrop'
+import { InboxRequest, SavedExcerpt } from './InboxRequest'
+import { excerptText, isTextExcerpt, matchesExcerptReceipt } from './textExcerpt'
 import { phaseLabel, TransferProgress } from './TransferProgress'
 import { PairingCode, pairingText } from './PairingCode'
 import { recordPhase, sameReceipt, verified, type TransferPhase } from './transferState'
@@ -49,7 +51,9 @@ export function App({ client = localClient }: { client?: GazeDropDaemonClient })
   const [sendError, setSendError] = useState<'unknown' | 'unverified' | null>(null)
   const [receipt, setReceipt] = useState<TransferRecord | null>(null)
   const [deciding, setDeciding] = useState<{ id: string; save: boolean } | null>(null)
-  const [inboxResult, setInboxResult] = useState<{ name: string; saved: boolean; record?: TransferRecord } | null>(null)
+  const [inboxResult, setInboxResult] = useState<{
+    id: string; saved: boolean; name?: string; record?: TransferRecord; excerpt?: boolean; text?: string; sender?: string
+  } | null>(null)
   const [error, setError] = useState<CopyKey | null>(null)
   const pairingBusy = useRef(false)
   const sendingBusy = useRef(false)
@@ -84,6 +88,12 @@ export function App({ client = localClient }: { client?: GazeDropDaemonClient })
     document.documentElement.lang = locale
     saveLocale(locale)
   }, [locale])
+
+  useEffect(() => {
+    if (inboxResult?.excerpt && !snapshot.inbox?.some((item) => item.id === inboxResult.id && isTextExcerpt(item))) {
+      setInboxResult(null)
+    }
+  }, [inboxResult, snapshot.inbox])
 
   useEffect(() => {
     // Pairing limits when an upload can start. An upload in flight and its receipt have their own lifetime.
@@ -218,19 +228,24 @@ export function App({ client = localClient }: { client?: GazeDropDaemonClient })
   async function decide(item: InboxItem, save: boolean) {
     if (!online || decisionBusy.current || item.status !== 'pending_approval') return
     if (save && (item.reject_only || !pairingText(item) || !item.session_id)) return
+    const excerpt = isTextExcerpt(item)
+    const text = excerpt ? excerptText(item) : undefined
+    if (save && excerpt && text === undefined) return
     decisionBusy.current = true
     setError(null)
     setInboxResult(null)
     setDeciding({ id: item.id, save })
     try {
       const updated = save ? await client.approveInbox(item.id, 'save') : await client.rejectInbox(item.id)
-      if (updated.id !== item.id || updated.status !== (save ? 'saved' : 'rejected')) {
+      if (updated.id !== item.id || updated.status !== (save ? 'saved' : 'rejected') ||
+          (excerpt && (!matchesExcerptReceipt(item, updated) || (save && !updated.saved_path)))) {
         setError('errDecision')
         return
       }
       acceptEvent({ type: 'inbox.decided', payload: updated })
-      setInboxResult({ name: item.reject_only ? '' : item.transfer?.filename ?? '', saved: save,
-        record: item.reject_only ? undefined : updated.transfer ?? item.transfer })
+      setInboxResult(excerpt ? { id: item.id, excerpt: true, saved: save, text: save ? text : undefined, sender: item.sender?.display_name || item.sender?.peer_id } :
+        { id: item.id, saved: save, name: item.reject_only ? undefined : item.transfer?.filename,
+          record: item.reject_only ? undefined : updated.transfer ?? item.transfer })
     } catch {
       setError('errDecision')
     } finally {
@@ -315,28 +330,17 @@ export function App({ client = localClient }: { client?: GazeDropDaemonClient })
         </>}
 
         {tab === 'inbox' && <>
-          {inboxResult && <TransferProgress locale={locale} phase={inboxResult.saved ? 'savedHere' : 'rejected'}
+          {inboxResult?.excerpt && (inboxResult.saved && inboxResult.text !== undefined ?
+            <SavedExcerpt key={inboxResult.id} text={inboxResult.text} sender={inboxResult.sender} locale={locale} /> :
+            <p className="notice" role="status">{c.excerptRejected}</p>)}
+          {inboxResult && !inboxResult.excerpt && <TransferProgress locale={locale} phase={inboxResult.saved ? 'savedHere' : 'rejected'}
             name={inboxResult.name} size={inboxResult.record?.total_bytes} type={inboxResult.record?.mime_type}
             checksum={inboxResult.record && verified(inboxResult.record)} />}
           {receiving.map((r) => <TransferProgress key={r.transfer_id} locale={locale} phase={recordPhase(r)}
             name={r.filename} size={r.total_bytes} type={r.mime_type} bytes={r.bytes_sent} total={r.total_bytes} />)}
           {pending.length === 0 && !inboxResult && receiving.length === 0 && inbound.length === 0 && <Empty title={c.noInbox} hint={c.noInboxHint} />}
-          {pending.length > 0 &&
-            <ul className="list">{pending.map((item) => item.reject_only ? <li className="row" key={item.id}>
-              <div className="row-copy"><p>{c.legacyRequest}</p></div>
-              <button type="button" className="secondary" disabled={!online || Boolean(deciding)} onClick={() => void decide(item, false)}>{c.reject}</button>
-            </li> : <li className="incoming" key={item.id}>
-              <div className="row"><FileGlyph type={item.transfer?.mime_type} /><div className="row-copy">
-                <strong>{item.transfer?.filename || (item.kind === 'capsule' ? c.contextFile : c.file)}</strong>
-                <p>{c.from} {item.sender?.display_name || c.none}{item.transfer && ' · ' + formatFileSize(item.transfer.total_bytes, locale)}</p>
-              </div></div>
-              {item.transfer && <TransferProgress locale={locale} compact phase={deciding?.id === item.id && deciding.save ? 'saving' : 'pendingHere'}
-                checksum={verified(item.transfer)} />}
-              {item.session_id && pairingText(item) ? <div className="matched"><span>{c.code}</span><strong><PairingCode value={item} locale={locale} /></strong></div> : <p className="notice">{c.noCode}</p>}
-              <div className="actions"><button type="button" className="primary" disabled={!online || Boolean(deciding) || !item.session_id || !pairingText(item)}
-                onClick={() => void decide(item, true)}>{deciding?.id === item.id && deciding.save ? c.saving : c.save}</button>
-                <button type="button" className="secondary" disabled={!online || Boolean(deciding)} onClick={() => void decide(item, false)}>{c.reject}</button></div>
-            </li>)}</ul>}
+          {pending.length > 0 && <ul className="list">{pending.map((item) => <InboxRequest key={item.id} item={item} locale={locale}
+            busy={!online || Boolean(deciding)} saving={deciding?.id === item.id && deciding.save} onDecide={decide} />)}</ul>}
         </>}
 
         {tab === 'activity' && (transfers.length === 0 ? <Empty title={c.noActivity} hint={c.noActivityHint} /> :

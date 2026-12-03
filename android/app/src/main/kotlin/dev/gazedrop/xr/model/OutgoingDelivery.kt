@@ -7,7 +7,7 @@ enum class DeliveryPhase {
     DELIVERED, SAVED, DECLINED, FAILED, UNKNOWN,
 }
 
-enum class DeliveryFailure { FILE_UNREADABLE, FILE_TOO_LARGE, PAIRING_EXPIRED, DELIVERY_UNCONFIRMED }
+enum class DeliveryFailure { FILE_UNREADABLE, FILE_TOO_LARGE, PAIRING_EXPIRED, DELIVERY_UNCONFIRMED, EXCERPT_UNSUPPORTED }
 
 data class OutgoingDelivery(
     val attemptId: String,
@@ -24,6 +24,7 @@ data class OutgoingDelivery(
     val isCheckingReceipt: Boolean = false,
     val canRetry: Boolean = false,
     val failure: DeliveryFailure? = null,
+    val isExcerpt: Boolean = false,
     internal val sessionId: String = "",
     internal val verifiedSha256: String? = null,
 ) {
@@ -62,6 +63,27 @@ data class OutgoingDelivery(
 
     internal fun stopChecking() =
         if (awaitsDecision) copy(phase = DeliveryPhase.UNKNOWN, isCheckingReceipt = false) else this
+
+    internal fun afterExcerptUpload(item: InboxItem, capsuleId: String) = when {
+        item.id.isNotBlank() && item.status == "pending_approval" && item.kind == "text_excerpt" &&
+            item.sessionId == sessionId && item.capsuleId == capsuleId ->
+            copy(phase = DeliveryPhase.AWAITING_DECISION, receiptId = item.id)
+        item.kind == "capsule" && item.status == "delivered" -> copy(phase = DeliveryPhase.DELIVERED)
+        else -> copy(phase = DeliveryPhase.FAILED, failure = DeliveryFailure.DELIVERY_UNCONFIRMED)
+    }
+
+    internal fun afterExcerptReceipt(item: InboxItem?, capsuleId: String): OutgoingDelivery {
+        if (!isExcerpt || !awaitsDecision) return this
+        val matches = item != null && item.id == receiptId && item.sessionId == sessionId && item.capsuleId == capsuleId
+            && item.kind == "text_excerpt"
+        val next = when (item?.status.takeIf { matches }) {
+            "pending_approval" -> DeliveryPhase.AWAITING_DECISION
+            "saved" -> DeliveryPhase.SAVED
+            "rejected" -> DeliveryPhase.DECLINED
+            else -> DeliveryPhase.RECEIPT_UNAVAILABLE
+        }
+        return copy(phase = next, isCheckingReceipt = false)
+    }
 
     internal fun matchesHistory(record: TransferRecord) =
         receiptId == record.transferId && sessionId == record.sessionId && peerId == record.peerId

@@ -321,6 +321,153 @@ describe('file sharing', () => {
   })
 })
 
+describe('passive text excerpts', () => {
+  const text = '  A field note\r\n\n  <strong>sand</strong> & the wind\n\tlast line  '
+  const sender = { peer_id: 'excerpt-peer', display_name: 'Paired headset', device_kind: 'pico-space-pro' }
+  const item: InboxItem = {
+    id: 'local-inbox-id', session_id: 'authenticated-session', status: 'pending_approval', kind: 'capsule',
+    sender, purpose: 'text_excerpt', capsule_id: 'db59185b-abf8-4779-a2c2-ab4f9f98ca63',
+    sigil_symbols: ['◇', '✦', '◇', '⟐'], sigil_names: ['hollow_diamond', 'star4', 'hollow_diamond', 'prism'],
+    capsule: { id: 'db59185b-abf8-4779-a2c2-ab4f9f98ca63', summary: text, version: '1', repo_name: '', branch: '', git_diff_stat: '', prompt_intent: '',
+      sender: { ...sender, display_name: 'Untrusted embedded name' } },
+  }
+
+  it('shows the exact text without markup and verifies the same receipt before offering a local copy', async () => {
+    const page = await view([item]); const saved = { ...item, status: 'saved', saved_path: 'private-inbox/test.txt', capsule: undefined }
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal('navigator', Object.create(navigator, { clipboard: { value: { writeText } } }))
+    try {
+      await page.click('收件箱1')
+      const body = page.node.querySelector('[role="region"][aria-label="摘录正文"]')!
+      expect(body.textContent).toBe(text)
+      expect(body.childElementCount).toBe(0)
+      expect(page.node.textContent).toContain('Paired headset')
+      expect(page.node.textContent).not.toContain('Untrusted embedded name')
+      expect(page.node.querySelector('.matched [role=img]')?.getAttribute('aria-label')).toContain('空心菱形、实心四角星、空心菱形、中心带点的菱形')
+      expect(page.node.textContent).not.toContain('复制文字')
+      await page.click('English')
+      expect(page.node.querySelector('[aria-label="Excerpt text"]')?.textContent).toBe(text)
+      expect(page.client.approveInbox).not.toHaveBeenCalled()
+      vi.mocked(page.client.approveInbox).mockResolvedValue(saved)
+      vi.mocked(page.client.getInbox).mockResolvedValue({ items: [saved] })
+      await page.click('Save excerpt')
+      expect(page.client.approveInbox).toHaveBeenCalledWith(item.id, 'save')
+      expect(page.node.textContent).toContain('Excerpt saved to this Mac’s inbox')
+      expect(page.node.querySelector('.transfer-flow')).toBeNull()
+      expect(page.node.textContent).not.toMatch(/SHA-256|Downloads/)
+      expect(writeText).not.toHaveBeenCalled()
+      await page.click('Copy text')
+      expect(writeText).toHaveBeenCalledExactlyOnceWith(text)
+      expect(page.node.textContent).toContain('Copied')
+      await page.click('Transfers')
+      expect(page.node.querySelector('.activity')).toBeNull()
+      await page.click('Inbox')
+      expect(page.node.querySelector('.excerpt-body')).toBeNull()
+      expect(page.node.textContent).not.toContain('Copy text')
+    } finally { await page.close() }
+  })
+
+  it('lets long text scroll or expand and discards both text and copy controls after declining', async () => {
+    vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockReturnValue(800)
+    vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(176)
+    const page = await view([item]); const declined = { ...item, status: 'rejected', capsule: undefined }
+    try {
+      await page.click('收件箱1')
+      const body = page.node.querySelector<HTMLElement>('.excerpt-body')!
+      expect(body.tabIndex).toBe(0)
+      await page.click('展开全文')
+      expect(page.node.querySelector('[aria-expanded=true]')?.getAttribute('aria-controls')).toBe(body.id)
+      expect(body.classList.contains('expanded')).toBe(true)
+      await page.click('收起全文')
+      expect(page.client.approveInbox).not.toHaveBeenCalled()
+      expect(page.client.rejectInbox).not.toHaveBeenCalled()
+      vi.mocked(page.client.getInbox).mockResolvedValue({ items: [declined] })
+      vi.mocked(page.client.rejectInbox).mockResolvedValue(declined)
+      await page.click('拒绝')
+      expect(page.client.rejectInbox).toHaveBeenCalledWith(item.id)
+      expect(page.node.textContent).toContain('摘录已拒绝')
+      expect(page.node.textContent).not.toMatch(/field note|复制文字|已保存到本机|SHA-256/)
+      expect(page.node.querySelector('.excerpt-body, .transfer-flow')).toBeNull()
+    } finally { await page.close() }
+  })
+
+  it('keeps missing or conflicting verified fields from exposing text and preserves the legacy decline-only gate', async () => {
+    const untrusted = { ...item, purpose: undefined, capsule: { ...item.capsule!, purpose: 'text_excerpt', summary: 'Nested marker only' } }
+    const cases: InboxItem[] = [untrusted, { ...item, reject_only: true }, { ...item, sender: undefined },
+      { ...item, session_id: '' }, { ...item, capsule_id: 'different' }, { ...item, sigil_names: ['unrecognized'] },
+      { ...item, capsule: { ...item.capsule!, summary: '' } }]
+    const rows = cases.map((entry, i) => ({ ...entry, id: 'case-' + i }))
+    const page = await view(rows)
+    try {
+      await page.click('收件箱7')
+      expect(page.node.querySelector('.excerpt-body')).toBeNull()
+      expect(page.node.textContent).not.toMatch(/field note|Nested marker only|Untrusted embedded name/)
+      expect(page.node.textContent).toContain('上下文文件')
+      expect(page.node.textContent).toContain('旧版请求，需对方重新配对')
+      const saves = [...page.node.querySelectorAll('button')].filter((b) => b.textContent === '保存摘录')
+      expect(saves).toHaveLength(5)
+      expect(saves.every((button) => button.disabled)).toBe(true)
+      expect(page.client.approveInbox).not.toHaveBeenCalled()
+    } finally { await page.close() }
+  })
+
+  it('expires only the matching typed inbox entry and clears an approved local copy when its receipt expires', async () => {
+    const file = { id: 'normal-file', kind: 'file', status: 'pending_approval', session_id: 'file-session', sigil: session.sigil }
+    const second = { ...item, id: 'second-excerpt' }
+    const page = await view([item, second, file])
+    try {
+      const handlers = vi.mocked(page.client.connectWs).mock.calls[0][0]
+      const expire = (id: string) => act(async () => handlers.onEvent({ type: 'inbox.expired', payload: { id } }))
+      await page.click('收件箱3')
+      await expire(file.id)
+      expect(page.node.querySelectorAll('.incoming')).toHaveLength(3)
+      await expire(second.id)
+      expect(page.node.querySelectorAll('.incoming')).toHaveLength(2)
+      const saved = { ...item, status: 'saved', saved_path: 'private-inbox/test.txt', capsule: undefined }
+      vi.mocked(page.client.approveInbox).mockResolvedValue(saved)
+      vi.mocked(page.client.getInbox).mockResolvedValue({ items: [saved, file] })
+      await page.click('保存摘录')
+      expect(page.node.textContent).toContain('复制文字')
+      await expire(item.id)
+      expect(page.node.textContent).not.toMatch(/复制文字|摘录已保存/)
+      expect(page.node.querySelectorAll('.incoming')).toHaveLength(1)
+    } finally { await page.close() }
+  })
+
+  it('allows manual selection of the exact approved text when clipboard access is denied', async () => {
+    const unnamed = { ...item, sender: { ...sender, display_name: '' } }
+    const page = await view([unnamed]); const saved = { ...unnamed, status: 'saved', saved_path: 'private-inbox/test.txt', capsule: undefined }
+    const writeText = vi.fn().mockRejectedValue(new Error('permission denied'))
+    vi.stubGlobal('navigator', Object.create(navigator, { clipboard: { value: { writeText } } }))
+    try {
+      vi.mocked(page.client.approveInbox).mockResolvedValue(saved)
+      vi.mocked(page.client.getInbox).mockResolvedValue({ items: [saved] })
+      await page.click('收件箱1')
+      expect(page.node.querySelector('.incoming .row-copy p')?.textContent).toContain(sender.peer_id)
+      await page.click('保存摘录')
+      expect(page.node.querySelector('.saved-excerpt p')?.textContent).toContain(sender.peer_id)
+      expect(writeText).not.toHaveBeenCalled()
+      await page.click('复制文字')
+      expect(page.node.querySelector('.saved-excerpt .excerpt-body')?.textContent).toBe(text)
+      expect(page.node.textContent).toContain('未能复制')
+    } finally { await page.close() }
+  })
+
+  it.each<Partial<InboxItem>>([
+    { id: 'other' }, { session_id: 'other-session' }, { sender: { ...sender, peer_id: 'other-peer' } },
+    { capsule_id: 'another-excerpt' }, { purpose: undefined }, { saved_path: undefined }, { capsule: { ...item.capsule!, summary: 'different' } },
+  ])('withholds confirmation for an unrelated decision %#', async (change) => {
+    const page = await view([item])
+    try {
+      vi.mocked(page.client.approveInbox).mockResolvedValue({ ...item, status: 'saved', saved_path: 'private-inbox/test.txt', ...change })
+      await page.click('收件箱1')
+      await page.click('保存摘录')
+      expect(page.node.querySelector('[role=alert]')?.textContent).toContain('无法确认保存结果')
+      expect(page.node.textContent).not.toMatch(/摘录已保存到本机收件箱|复制文字/)
+    } finally { await page.close() }
+  })
+})
+
 describe('selected-file previews', () => {
   it('opens only a matching raster signature and revokes the URL when the selection changes', async () => {
     const previewUrl = 'blob:http://localhost/test-preview'

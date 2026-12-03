@@ -6,6 +6,8 @@
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <!-- PICO spatial panels receive system focus and pinch events. -->
     <uses-permission android:name="com.picovr.permission.SPATIAL_DATA" />
+    <!-- Requested only when the wearer chooses eye-based device selection in Full Space. -->
+    <uses-permission android:name="com.picovr.permission.EYE_TRACKING" />
 
     <uses-feature
         android:name="android.hardware.vr.headtracking"

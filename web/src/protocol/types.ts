@@ -89,6 +89,8 @@ export interface InboxItem {
   id: string
   reject_only?: boolean
   kind: 'capsule' | 'file' | 'clipboard' | string
+  purpose?: string
+  capsule_id?: string
   status: 'pending_approval' | 'saved' | 'dispatched' | 'rejected' | string
   session_id?: string
   sigil?: string

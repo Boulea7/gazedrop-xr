@@ -9,6 +9,10 @@ import dev.gazedrop.xr.model.AppLocale
 import dev.gazedrop.xr.model.DaemonConnectionState
 import dev.gazedrop.xr.model.DeliveryFailure
 import dev.gazedrop.xr.model.DeliveryPhase
+import dev.gazedrop.xr.model.ContextCapsule
+import dev.gazedrop.xr.model.EXCERPT_LIMIT
+import dev.gazedrop.xr.model.ExcerptDraft
+import dev.gazedrop.xr.model.ExcerptPreview
 import dev.gazedrop.xr.model.GazeDropUiState
 import dev.gazedrop.xr.model.GazeLockPhase
 import dev.gazedrop.xr.model.GazeSession
@@ -17,6 +21,9 @@ import dev.gazedrop.xr.model.InboxItem
 import dev.gazedrop.xr.model.OutgoingDelivery
 import dev.gazedrop.xr.model.RadarPeerPlacement
 import dev.gazedrop.xr.model.TransferRecord
+import dev.gazedrop.xr.model.excerptRecipient
+import dev.gazedrop.xr.model.withSharedExcerpt
+import dev.gazedrop.xr.network.ExcerptUnsupportedException
 import dev.gazedrop.xr.network.FileTransferWire
 import dev.gazedrop.xr.network.GazeDropApiClient
 import dev.gazedrop.xr.network.GazeDropJsonCodec
@@ -173,7 +180,7 @@ class GazeDropController private constructor(context: Context) {
         onIncomingConsentItem = { item ->
             scope.launch {
                 if (item.isLocalHeadsetInbox) {
-                    _state.update { it.copy(inbox = listOf(item) + it.inbox.filterNot { prev -> prev.id == item.id }) }
+                    _state.update { it.copy(inbox = listOf(item) + it.inbox.pruneExcerptRows(Instant.now()).filterNot { prev -> prev.id == item.id }) }
                     item.transfer?.let(::recordTransfer)
                 }
             }
@@ -231,7 +238,7 @@ class GazeDropController private constructor(context: Context) {
             val host = companionPeers.firstOrNull { it.isCompanionHost }
             _state.update { cur ->
                 cur.copy(daemonState = if (host == null) DaemonConnectionState.LAN_ONLY else DaemonConnectionState.CONNECTED,
-                    incomingSessions = cur.incomingSessions.filter { it.isCurrent() })
+                    incomingSessions = cur.incomingSessions.filter { it.isCurrent() }, inbox = cur.inbox.pruneExcerptRows(Instant.now()))
             }
             updatePeers()
         }
@@ -339,26 +346,106 @@ class GazeDropController private constructor(context: Context) {
             errorMessage("正在发送文件。请等发送结束后再分享。", "A file is being sent. Share again after it finishes.")
             return
         }
-        pairingJob?.cancel()
-        fileSelectionJob?.cancel()
-        _state.update { it.beginSystemShare() }
-        if (uri == null) {
-            errorMessage("请从系统分享一份可读取的文件，或点选文件。", "Share one readable file, or choose a file here.")
-            return
-        }
-        loadSelectedFile(uri)
+        if (uri == null) reportInvalidShare() else loadSelectedFile(uri, systemShare = true)
     }
 
-    private fun loadSelectedFile(uri: Uri) {
+    fun reportInvalidShare() = errorMessage("请分享一份可读取的文件，或最多 4 KB 的纯文本。",
+        "Share one readable file or up to 4 KB of plain text.")
+
+    private fun loadSelectedFile(uri: Uri, systemShare: Boolean = false) {
         if (state.value.isUploading) return
         fileSelectionJob?.cancel()
-        _state.update { it.clearOutgoingFocus().copy(pickedFile = null) }
         fileSelectionJob = scope.launch {
-            val picked = withContext(Dispatchers.IO) { media.describePickedUri(uri) }
+            val picked = withContext(Dispatchers.IO) {
+                runCatching { media.describePickedUri(uri)?.takeIf { media.openUriStream(uri)?.use { true } == true } }.getOrNull()
+            }
             if (picked == null) {
                 errorMessage("无法读取所选文件，请重新选择。", "Could not read this file. Choose another file.")
             } else {
-                _state.update { it.copy(pickedFile = picked, bannerMessage = null, bannerIsError = false) }
+                if (systemShare) pairingJob?.cancel()
+                _state.update {
+                    val ready = if (systemShare) it.beginSystemShare() else it.clearOutgoingFocus()
+                    ready.copy(pickedFile = picked, composingExcerpt = false, bannerMessage = null, bannerIsError = false)
+                }
+            }
+        }
+    }
+
+    fun setExcerptMode(excerpt: Boolean) {
+        if (state.value.isUploading) return
+        fileSelectionJob?.cancel()
+        _state.update { it.clearOutgoingFocus().copy(composingExcerpt = excerpt, bannerMessage = null, bannerIsError = false) }
+    }
+
+    fun editExcerpt(text: String) {
+        if (!state.value.composingExcerpt || state.value.isUploading) return
+        if (text.length > EXCERPT_LIMIT || text.toByteArray(Charsets.UTF_8).size > EXCERPT_LIMIT) {
+            errorMessage("摘录最多为 4 KB，请缩短文字。", "Shorten the excerpt to 4 KB or less.")
+            return
+        }
+        fileSelectionJob?.cancel()
+        _state.update { it.copy(excerptDraft = ExcerptDraft(text), bannerMessage = null, bannerIsError = false) }
+    }
+
+    fun previewExcerpt() {
+        val cur = state.value
+        if (!cur.composingExcerpt || cur.isUploading) return
+        val reviewed = cur.excerptDraft.reviewed()
+        if (reviewed == null) reportInvalidShare()
+        else _state.update { it.copy(excerptDraft = reviewed, bannerMessage = null, bannerIsError = false) }
+    }
+
+    fun prepareSharedExcerpt(text: String) {
+        if (state.value.isUploading) {
+            errorMessage("当前正在发送，请稍后再分享。", "Wait for the current send to finish.")
+            return
+        }
+        val shared = state.value.withSharedExcerpt(text)
+        if (shared == null) {
+            reportInvalidShare()
+            return
+        }
+        pairingJob?.cancel()
+        fileSelectionJob?.cancel()
+        _state.update { it.beginSystemShare().copy(composingExcerpt = true, excerptDraft = shared.excerptDraft) }
+    }
+
+    fun sendExcerpt(preview: ExcerptPreview, peerId: String, sessionId: String) {
+        val cur = state.value
+        if (selecting || fileSelectionJob?.isActive == true) return
+        val session = cur.excerptRecipient(preview, peerId, sessionId, Instant.now())
+        if (session == null) {
+            if (cur.currentOutgoing == null && !cur.isUploading) {
+                if (cur.activeSessionForSelected?.isCurrent() == false) releaseLockForSelected()
+                errorMessage("请重新核对接收设备与摘录预览。", "Check the recipient and review the excerpt again.")
+            }
+            return
+        }
+        val id = UUID.randomUUID().toString()
+        val title = if (cur.locale == AppLocale.ZH_CN) "文字摘录" else "Text excerpt"
+        val outgoing = OutgoingDelivery(attemptId = id, filename = title, mimeType = "text/plain", peerId = peerId,
+            peerName = session.peerName, sessionId = sessionId, startedAt = Instant.now().toString(),
+            isExcerpt = true, phase = DeliveryPhase.TRANSFERRING)
+        val capsule = ContextCapsule(id = id, summary = preview.text)
+        _state.update { it.startOutgoing(outgoing) }
+        scope.launch {
+            try {
+                val item = api.sendCapsuleDirect(session.targetUrl, session, capsule).getOrThrow()
+                val sent = outgoing.afterExcerptUpload(item, id)
+                _state.update { state ->
+                    val updated = state.updateOutgoing(id) { sent }
+                    if (sent.phase == DeliveryPhase.FAILED) updated else updated.copy(excerptDraft = ExcerptDraft())
+                }
+                if (sent.awaitsDecision) observeDecision(id, session, item.id, capsuleId = id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val failure = when {
+                    e is ExcerptUnsupportedException -> DeliveryFailure.EXCERPT_UNSUPPORTED
+                    !session.isCurrent() -> DeliveryFailure.PAIRING_EXPIRED
+                    else -> DeliveryFailure.DELIVERY_UNCONFIRMED
+                }
+                _state.update { it.updateOutgoing(id) { current -> current.copy(phase = DeliveryPhase.FAILED, failure = failure) } }
             }
         }
     }
@@ -368,7 +455,7 @@ class GazeDropController private constructor(context: Context) {
         val file = cur.pickedFile ?: return
         val peer = cur.selectedPeer?.peer ?: return
         val session = cur.activeSessionForSelected ?: return
-        if (cur.isUploading || selecting || fileSelectionJob?.isActive == true ||
+        if (cur.composingExcerpt || cur.isUploading || selecting || fileSelectionJob?.isActive == true ||
             session.peerId != peer.peerId || cur.confirmedSessionId != session.sessionId) return
         if (!session.isCurrent()) {
             releaseLockForSelected()
@@ -447,7 +534,7 @@ class GazeDropController private constructor(context: Context) {
     }
 
     private fun GazeDropUiState.withRetryAvailability(): GazeDropUiState {
-        val delivery = currentOutgoing?.takeIf { it.phase == DeliveryPhase.FAILED } ?: return this
+        val delivery = currentOutgoing?.takeIf { !it.isExcerpt && it.phase == DeliveryPhase.FAILED } ?: return this
         val session = activeSessionForSelected
         val retry = pickedFile != null && session != null && selectedPeerId == delivery.peerId &&
             session.peerId == delivery.peerId && confirmedSessionId == session.sessionId && session.isCurrent()
@@ -460,7 +547,7 @@ class GazeDropController private constructor(context: Context) {
         }
     }
 
-    private fun observeDecision(attemptId: String, session: GazeSession, transferId: String) {
+    private fun observeDecision(attemptId: String, session: GazeSession, transferId: String, capsuleId: String? = null) {
         val wakeup = Channel<Unit>(Channel.CONFLATED)
         receiptWakeups[attemptId] = wakeup
         scope.launch {
@@ -475,10 +562,20 @@ class GazeDropController private constructor(context: Context) {
                     val result = receiptSlots.withPermit {
                         if (!session.isCurrent()) return@withPermit null
                         _state.update { it.updateOutgoing(attemptId) { item -> item.copy(isCheckingReceipt = true) } }
-                        api.fetchTransferReceipt(session.targetUrl, session, transferId)
+                        if (capsuleId == null) {
+                            api.fetchTransferReceipt(session.targetUrl, session, transferId).map { receipt ->
+                                { current: OutgoingDelivery -> current.afterReceipt(receipt) }
+                            }
+                        } else {
+                            api.fetchCapsuleReceipt(session.targetUrl, session, transferId, capsuleId).map { receipt ->
+                                { current: OutgoingDelivery -> current.afterExcerptReceipt(receipt, capsuleId) }
+                            }
+                        }
                     } ?: break
                     if (!session.isCurrent() || result.exceptionOrNull() is ReceiptAccessEnded) break
-                    _state.update { it.updateOutgoing(attemptId) { item -> item.afterReceipt(result.getOrNull()) } }
+                    _state.update { it.updateOutgoing(attemptId) { item ->
+                        result.getOrNull()?.invoke(item) ?: item.copy(phase = DeliveryPhase.RECEIPT_UNAVAILABLE, isCheckingReceipt = false)
+                    } }
                     if (state.value.outgoingDeliveries.none { it.attemptId == attemptId && it.awaitsDecision }) return@launch
                     interval = (interval * 2).coerceAtMost(20_000L)
                 }
@@ -493,15 +590,34 @@ class GazeDropController private constructor(context: Context) {
     fun approveConsentItem(item: InboxItem) = decide(item, save = true)
     fun rejectConsentItem(item: InboxItem) = decide(item, save = false)
 
-    private fun decide(item: InboxItem, save: Boolean) {
+    internal suspend fun savedExcerpts(before: SavedExcerptEntry?) = withContext(Dispatchers.IO) {
+        savedExcerptPage(appContext.filesDir, before)
+    }
+
+    internal suspend fun savedExcerptText(id: String) = withContext(Dispatchers.IO) {
+        readAcceptedExcerpt(appContext.filesDir, id)
+    }
+
+    private fun decide(request: InboxItem, save: Boolean) {
         val cur = state.value
-        if (!item.isLocalHeadsetInbox || item.id in cur.pendingDecisions ||
-            cur.inbox.none { it.id == item.id && it.status == "pending_approval" }) return
+        val item = cur.inbox.firstOrNull { it.id == request.id && it.sessionId == request.sessionId &&
+            it.kind == request.kind && it.capsuleId == request.capsuleId && it.status == "pending_approval" } ?: return
+        if (!item.isLocalHeadsetInbox || item.id in cur.pendingDecisions) return
         _state.update { it.copy(pendingDecisions = it.pendingDecisions + item.id, bannerMessage = null, bannerIsError = false) }
         scope.launch {
             try {
                 val path = withContext(Dispatchers.IO) {
                     when {
+                        item.kind == "text_excerpt" -> {
+                            var savedPath = ""
+                            val recorded = receiver.recordExcerptDecision(item.id, item.capsuleId, save) {
+                                if (save) {
+                                    val text = item.capsule?.summary ?: throw IOException("No excerpt")
+                                    savedPath = writeAcceptedExcerpt(appContext.filesDir, item.id, text)
+                                }
+                            }
+                            savedPath.takeIf { recorded }
+                        }
                         !save -> { receiver.rejectLocalFile(item.id); "" }
                         item.transfer != null -> receiver.approveLocalFile(item.id) ?: throw IOException("write_failed")
                         item.capsule != null -> {
@@ -512,6 +628,11 @@ class GazeDropController private constructor(context: Context) {
                         }
                         else -> throw IOException("no_payload")
                     }
+                }
+                if (path == null) {
+                    _state.update { it.copy(inbox = it.inbox.filterNot { row -> row.id == item.id && row.status == "pending_approval" }) }
+                    errorMessage("此摘录请求已失效。", "This excerpt request is no longer active.")
+                    return@launch
                 }
                 val status = if (save) "saved" else "rejected"
                 _state.update { st -> st.copy(inbox = st.inbox.map {
@@ -605,7 +726,7 @@ class GazeDropController private constructor(context: Context) {
             addresses = discoverLocalLanIpv4s(),
             port = port,
             activeAgents = emptyList(),
-            capabilities = listOf("file_beam", "context_capsule"),
+            capabilities = listOf("file_beam", "context_capsule", "text_excerpt"),
             protocolVersion = "1",
             lastSeen = Instant.now().toString(),
             source = "self",

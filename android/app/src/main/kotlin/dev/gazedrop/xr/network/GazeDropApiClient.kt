@@ -14,7 +14,9 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -56,7 +58,7 @@ class GazeDropApiClient(
         }
     }
 
-    private fun requireFileSession(baseUrl: String, session: GazeSession) {
+    private fun requirePairedSession(baseUrl: String, session: GazeSession) {
         require(session.status == "locked" && session.sessionId.isNotBlank() && session.peerId.isNotBlank() && session.sessionToken.isNotBlank() &&
             session.targetUrl.trimEnd('/') == baseUrl.trimEnd('/') &&
             Instant.parse(session.expiresAt).isAfter(Instant.now())
@@ -288,7 +290,7 @@ class GazeDropApiClient(
     ): Result<TransferRecord> = withContext(Dispatchers.IO) {
         runCatching {
             val url = "${targetBaseUrl.trimEnd('/')}/api/v1/transfers/upload"
-            requireFileSession(targetBaseUrl, session)
+            requirePairedSession(targetBaseUrl, session)
             require(requireConsent) { "File sharing requires recipient approval" }
             require(totalBytes in 0..FileTransferWire.maxFileBytes && FileTransferWire.sha256Pattern.matches(sha256)) {
                 "File details unavailable"
@@ -353,7 +355,7 @@ class GazeDropApiClient(
         transferId: String,
     ): Result<TransferRecord> = withContext(Dispatchers.IO) {
         runCatching {
-            requireFileSession(baseUrl, session)
+            requirePairedSession(baseUrl, session)
             require(FileTransferWire.transferIdPattern.matches(transferId))
             val url = baseUrl.trimEnd('/').toHttpUrl().newBuilder()
                 .addPathSegments("api/v1/transfers").addPathSegment(transferId).addPathSegment("receipt").build()
@@ -404,36 +406,85 @@ class GazeDropApiClient(
         }
     }
 
-    /**
-     * Sends a Trisolaran Agent Context Capsule directly to the locked peer's Consent Gate
-     * (`POST /api/v1/capsules/receive`). Receiver ALWAYS enters `pending_approval`.
-     */
+    /** Sends only the final text from the owner's preview to this paired device's passive inbox. */
     suspend fun sendCapsuleDirect(
         targetBaseUrl: String,
         session: GazeSession,
         capsule: ContextCapsule,
     ): Result<InboxItem> = withContext(Dispatchers.IO) {
         runCatching {
-            val url = "${targetBaseUrl.trimEnd('/')}/api/v1/capsules/receive"
-            requireAllowed(url)
-            val body = buildJsonObject {
-                put("session_id", session.sessionId)
-                put("capsule", GazeDropJsonCodec.encodeContextCapsule(capsule))
-            }.toString()
-            val reqBuilder = Request.Builder()
-                .url(url)
-                .header("X-GazeDrop-Session", session.sessionId)
-                .post(body.toRequestBody(jsonMedia))
-            if (session.sessionToken.isNotBlank()) {
-                reqBuilder.header("Authorization", "Bearer ${session.sessionToken}")
+            requirePairedSession(targetBaseUrl, session)
+            requireAllowed(targetBaseUrl)
+            require(GazeDropJsonCodec.validateExcerpt(capsule.summary)) { "Preview the excerpt before sending" }
+            val base = targetBaseUrl.trimEnd('/')
+            val capability = Request.Builder().url("$base/api/v1/self").get().build()
+            http.newCall(capability).execute().use { response ->
+                if (response.code == 404 || response.code == 405) throw ExcerptUnsupportedException()
+                if (response.code != 200) throw IOException("Could not verify the receiving device")
+                val identity = response.excerptReceipt()
+                val peer = identity["peer_id"] as? JsonPrimitive
+                if (peer?.isString != true || peer.content != session.peerId) throw IOException("The receiving device has changed")
+                val features = identity["capabilities"] as? JsonArray
+                if (features?.any { it is JsonPrimitive && it.isString && it.content == "text_excerpt" } != true) {
+                    throw ExcerptUnsupportedException()
+                }
             }
-            http.newCall(reqBuilder.build()).execute().use { resp ->
-                val text = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) throw IOException("POST /api/v1/capsules/receive failed (HTTP ${resp.code}): $text")
-                val obj = GazeDropJsonCodec.json.parseToJsonElement(text).jsonObject
-                GazeDropJsonCodec.parseInboxItem(obj)
+            requirePairedSession(base, session)
+            val id = capsule.id.takeIf(GazeDropJsonCodec::isExcerptId) ?: UUID.randomUUID().toString()
+            val payload = buildJsonObject {
+                put("kind", "text_excerpt")
+                put("session_id", session.sessionId)
+                put("capsule", buildJsonObject {
+                    put("id", id)
+                    put("summary", capsule.summary)
+                })
+            }
+            val request = Request.Builder()
+                .url("$base/api/v1/capsules/text-excerpt")
+                .header("X-GazeDrop-Session", session.sessionId)
+                .header("Authorization", "Bearer ${session.sessionToken}")
+                .post(payload.toString().toRequestBody(jsonMedia))
+                .build()
+            http.newCall(request).execute().use { response ->
+                if (response.code == 404 || response.code == 405) throw ExcerptUnsupportedException()
+                if (response.code !in setOf(200, 201, 202)) throw IOException("Excerpt delivery failed (HTTP ${response.code})")
+                GazeDropJsonCodec.decodeExcerptReceipt(response.excerptReceipt(), session, id)
             }
         }
+    }
+
+    suspend fun fetchCapsuleReceipt(
+        targetBaseUrl: String,
+        session: GazeSession,
+        itemId: String,
+        capsuleId: String,
+    ): Result<InboxItem> = withContext(Dispatchers.IO) {
+        runCatching {
+            requirePairedSession(targetBaseUrl, session)
+            requireAllowed(targetBaseUrl)
+            require(GazeDropJsonCodec.excerptInboxId.matches(itemId) && GazeDropJsonCodec.isExcerptId(capsuleId))
+            val url = targetBaseUrl.toHttpUrl().newBuilder().addPathSegments("api/v1/capsules")
+                .addPathSegment(itemId).addPathSegment("receipt").build()
+            val request = Request.Builder().url(url)
+                .header("X-GazeDrop-Session", session.sessionId)
+                .header("Authorization", "Bearer ${session.sessionToken}")
+                .header("X-GazeDrop-Capsule-ID", capsuleId)
+                .get().build()
+            http.newCall(request).execute().use { response ->
+                if (response.code in setOf(401, 403, 404, 405, 410)) throw ReceiptAccessEnded()
+                if (response.code != 200) throw IOException("Excerpt decision unavailable (HTTP ${response.code})")
+                GazeDropJsonCodec.decodeExcerptReceipt(response.excerptReceipt(), session, capsuleId, itemId)
+            }
+        }
+    }
+
+    private fun Response.excerptReceipt(): JsonObject {
+        val responseBody = body ?: throw IOException("Missing excerpt receipt")
+        val type = responseBody.contentType()
+        if (type?.type != "application" || type.subtype != "json") throw IOException("Invalid excerpt receipt type")
+        val source = responseBody.source()
+        if (source.request(GazeDropJsonCodec.excerptEnvelopeBytes.toLong() + 1)) throw IOException("Excerpt receipt exceeds size limit")
+        return GazeDropJsonCodec.excerptObject(source.readByteArray())
     }
 
     suspend fun approveInboxItem(
@@ -536,3 +587,5 @@ class GazeDropApiClient(
         )
     }
 }
+
+class ExcerptUnsupportedException : IOException("This receiver does not support text excerpts")

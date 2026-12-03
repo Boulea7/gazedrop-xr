@@ -159,6 +159,8 @@ type TransferRecord struct {
 
 // InboxItem represents a received Context Capsule or consent-gated file awaiting explicit approval.
 type InboxItem struct {
+	Purpose         string          `json:"purpose,omitempty"`
+	CapsuleID       string          `json:"capsule_id,omitempty"`
 	ID              string          `json:"id"`
 	Kind            string          `json:"kind"`   // capsule | file | clipboard
 	Status          string          `json:"status"` // pending_approval | saved | dispatched | rejected

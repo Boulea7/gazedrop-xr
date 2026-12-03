@@ -202,6 +202,7 @@ data class InboxItem(
     val receivedAt: String = "",
     val decidedAt: String = "",
     val isLocalHeadsetInbox: Boolean = false,
+    val capsuleId: String = "",
     val sigilNames: List<String> = emptyList(),
 )
 
@@ -294,6 +295,8 @@ data class GazeDropUiState(
     val screenshots: List<LocalScreenshotItem> = emptyList(),
     val selectedScreenshotId: String? = null,
     val pickedFile: PickedLocalFile? = null,
+    val composingExcerpt: Boolean = false,
+    val excerptDraft: ExcerptDraft = ExcerptDraft(),
     val systemShareRevision: Long = 0,
     val clipboardPreview: String = "",
     val requireReceiverConsentOnFile: Boolean = true,
@@ -354,6 +357,8 @@ data class GazeDropUiState(
     fun beginSystemShare() = clearOutgoingFocus().copy(
         systemShareRevision = systemShareRevision + 1,
         pickedFile = null,
+        composingExcerpt = false,
+        excerptDraft = ExcerptDraft(),
         selectedPeerId = null,
         peers = peers.map { it.copy(isSelected = false) },
         confirmedSessionId = null,

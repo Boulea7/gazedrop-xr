@@ -107,13 +107,14 @@ func New(cfg Config) *Server {
 	peerClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	hs := handshake.NewManager(&peerClient)
 	inbox := capsule.NewInboxManager(capsule.InboxOptions{
-		LocalPeerID:  reg.Self().PeerID,
-		InboxDir:     cfg.InboxDir,
-		DispatchExec: cfg.DispatchExec,
-		Hub:          hub,
-		Notifier:     notifier,
-		HTTPClient:   &peerClient,
-		DispatchFn:   cfg.DispatchFn,
+		LocalPeerID:   reg.Self().PeerID,
+		PairingActive: func(id string) bool { p, ok := hs.Get(id); return ok && p.Status == "locked" },
+		InboxDir:      cfg.InboxDir,
+		DispatchExec:  cfg.DispatchExec,
+		Hub:           hub,
+		Notifier:      notifier,
+		HTTPClient:    &peerClient,
+		DispatchFn:    cfg.DispatchFn,
 	})
 
 	fileClient := peerClient
@@ -212,6 +213,7 @@ func (s *Server) Start(ctx context.Context) (startErr error) {
 			case <-run.Done():
 				return
 			case now := <-ticker.C:
+				s.Inbox.PruneTextExcerpts(now)
 				if err := s.Transfer.PruneRecovered(now); err != nil {
 					log.Print("could not clean up expired file receipts; will retry")
 				}
@@ -255,6 +257,8 @@ func (s *Server) buildRouter() http.Handler {
 	mux.HandleFunc("POST /api/v1/transfers/{id}/complete", s.handleTransferComplete)
 	mux.HandleFunc("GET /api/v1/transfers/{id}/receipt", s.handleTransferReceipt)
 	mux.HandleFunc("POST /api/v1/capsules/receive", s.handleCapsuleReceive)
+	mux.HandleFunc("POST "+textExcerptPath, s.handleTextExcerpt)
+	mux.HandleFunc("GET /api/v1/capsules/{id}/receipt", s.handleTextReceipt)
 
 	// Local control and event streams are available from the owner loopback connection.
 	mux.Handle("GET /ws", s.requireLocalControl(http.HandlerFunc(s.Hub.ServeWS)))
@@ -313,6 +317,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSelf(w http.ResponseWriter, r *http.Request) {
 	card := s.Registry.Self()
+	card.Capabilities = append(card.Capabilities, capsule.TextExcerptKind)
 	if !isLoopbackRemote(r.RemoteAddr) || !isLoopbackRemote(r.Host) {
 		card.ActiveAgents = nil
 	}
@@ -455,6 +460,9 @@ func (s *Server) handleGazeLock(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleRevokeSession(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	sess, live := s.Handshake.Revoke(id)
+	if live {
+		s.Inbox.PruneTextExcerpts(time.Now())
+	}
 	received, err := s.Transfer.RevokeReceiptSession(id)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not record revocation; retry")
@@ -1131,12 +1139,22 @@ func (s *Server) handleApproveInbox(w http.ResponseWriter, r *http.Request) {
 		Action      string `json:"action"`
 		TargetAgent string `json:"target_agent"`
 	}
-	_ = json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&req)
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16*1024))
+	if item, ok := s.Inbox.Get(id); ok && item.Purpose == capsule.TextExcerptKind {
+		decoder.DisallowUnknownFields()
+		var trailing any
+		if decoder.Decode(&req) != nil || decoder.Decode(&trailing) != io.EOF {
+			writeError(w, http.StatusBadRequest, "invalid_excerpt_decision")
+			return
+		}
+	} else {
+		_ = decoder.Decode(&req)
+	}
 	item, err := s.Inbox.Approve(r.Context(), id, capsule.ApproveOptions{
 		Action:      req.Action,
 		TargetAgent: req.TargetAgent,
 	})
-	if errors.Is(err, capsule.ErrLegacyApproval) {
+	if errors.Is(err, capsule.ErrLegacyApproval) || errors.Is(err, capsule.ErrExcerptAction) {
 		writeError(w, http.StatusForbidden, err.Error())
 		return
 	}

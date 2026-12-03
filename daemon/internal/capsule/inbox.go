@@ -36,14 +36,15 @@ type DispatchFunc func(ctx context.Context, agent, capsulePath, handoffPath stri
 
 // InboxOptions configures the Consent-Gated Inbox Manager.
 type InboxOptions struct {
-	LocalPeerID  string
-	InboxDir     string
-	DispatchExec bool
-	Hub          *events.Hub
-	Notifier     *notify.Notifier
-	HTTPClient   *http.Client
-	FileHooks    FileDecisionHooks
-	DispatchFn   DispatchFunc
+	LocalPeerID   string
+	InboxDir      string
+	DispatchExec  bool
+	Hub           *events.Hub
+	Notifier      *notify.Notifier
+	HTTPClient    *http.Client
+	FileHooks     FileDecisionHooks
+	DispatchFn    DispatchFunc
+	PairingActive func(string) bool
 }
 
 // ApproveOptions specifies the explicit receiver decision on a pending inbox item.
@@ -59,6 +60,7 @@ type InboxManager struct {
 	mu         sync.RWMutex
 	opts       InboxOptions
 	items      map[string]*model.InboxItem
+	excerpts   map[string]excerptOrigin
 	legacy     *legacyPendingStore
 	httpClient *http.Client
 }
@@ -76,6 +78,7 @@ func NewInboxManager(opts InboxOptions) *InboxManager {
 	return &InboxManager{
 		opts:       opts,
 		items:      make(map[string]*model.InboxItem),
+		excerpts:   make(map[string]excerptOrigin),
 		httpClient: client,
 	}
 }
@@ -207,6 +210,18 @@ func (m *InboxManager) Approve(ctx context.Context, itemID string, opts ApproveO
 		m.mu.Unlock()
 		return model.InboxItem{}, errors.New("inbox item not found")
 	}
+	if ptr.Purpose == TextExcerptKind {
+		if opts.Action != "save" || opts.TargetAgent != "" {
+			m.mu.Unlock()
+			return model.InboxItem{}, ErrExcerptAction
+		}
+		item, err := m.decideExcerptLocked(ptr, "saved")
+		m.mu.Unlock()
+		if err == nil {
+			m.publish("inbox.approved", item)
+		}
+		return item, err
+	}
 	if ptr.RejectOnly {
 		m.mu.Unlock()
 		return model.InboxItem{}, ErrLegacyApproval
@@ -316,6 +331,14 @@ func (m *InboxManager) Reject(itemID, reason string) (model.InboxItem, error) {
 	if !ok {
 		m.mu.Unlock()
 		return model.InboxItem{}, errors.New("inbox item not found")
+	}
+	if ptr.Purpose == TextExcerptKind {
+		item, err := m.decideExcerptLocked(ptr, "rejected")
+		m.mu.Unlock()
+		if err == nil {
+			m.publish("inbox.rejected", item)
+		}
+		return item, err
 	}
 	if ptr.Status != "pending_approval" {
 		item := *ptr
@@ -438,6 +461,7 @@ func (m *InboxManager) SendCapsule(ctx context.Context, targetURL, sessionID, se
 
 // List returns inbox items filtered by optional status ("pending_approval", "saved", etc.).
 func (m *InboxManager) List(statusFilter string) []model.InboxItem {
+	m.PruneTextExcerpts(time.Now())
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	filter := strings.TrimSpace(statusFilter)
