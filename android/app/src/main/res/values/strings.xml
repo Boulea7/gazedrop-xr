@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">GazeDrop XR</string>
+    <string name="app_tagline">Look-to-Lock LAN AirDrop &amp; Agent Context Telepathy</string>
+    <string name="tagline_trisolaran">Without PICO Space Pro you are a Wallfacer; with Space Pro you are Trisolaran</string>
+    <string name="status_connected">Mac Sophon Link Ready</string>
+    <string name="status_connecting">Probing LAN Nodes…</string>
+    <string name="status_lan_only">LAN mDNS Direct Mode</string>
+    <string name="action_enter_full_space">Full Space MR Stage</string>
+    <string name="action_exit_full_space">Return to Deck</string>
+    <string name="action_rescan">Rescan</string>
+    <string name="radar_title">KIROSHI LAN OPTICS RADAR</string>
+    <string name="radar_subtitle">Gaze-dwell 1.0s or tap a peer to establish X25519 Gaze-Lock</string>
+    <string name="radar_empty_title">Scanning for Nearby Peers</string>
+    <string name="radar_empty_hint">Start gazedropd (:9499) on your Mac or enable wireless tunnel to surface your Mac workstation and LAN peers.</string>
+    <string name="lock_status_idle">Unlocked · Select or gaze at a peer</string>
+    <string name="lock_status_dwelling">Acquiring Kiroshi Gaze-Lock…</string>
+    <string name="lock_status_handshaking">Exchanging X25519 keys &amp; Cyber-Sigil…</string>
+    <string name="lock_status_locked">Gaze-Locked · Verify matching 4-Symbol Sigil</string>
+    <string name="action_look_to_lock">Lock Peer (X25519)</string>
+    <string name="action_release_lock">Unlock</string>
+    <string name="sigil_verify_caption">Mutual X25519 Zero-Trust Cyber-Sigil</string>
+    <string name="beam_deck_title">SOPHON BEAM DECK</string>
+    <string name="tab_capsule">Agent Capsule</string>
+    <string name="tab_screenshots">Screenshots</string>
+    <string name="tab_file_clipboard">File / Clipboard</string>
+    <string name="action_pack_from_mac">Pack Live Mac Context</string>
+    <string name="action_beam_capsule">Beam Agent Context Capsule</string>
+    <string name="action_beam_screenshot">Beam Selected Screenshot</string>
+    <string name="action_beam_file">Beam Local File</string>
+    <string name="action_beam_clipboard">Beam Clipboard Text</string>
+    <string name="action_pick_file">Pick Local File</string>
+    <string name="action_read_clipboard">Read Clipboard</string>
+    <string name="receipt_sha256_verified">SHA-256 Verified Receipt</string>
+    <string name="consent_gate_badge">TRISOLARAN TELEPATHY · +40dp Z CONSENT GATE</string>
+    <string name="consent_gate_title_capsule">Incoming Agent Context Capsule</string>
+    <string name="consent_gate_title_file">Incoming LAN File Beam</string>
+    <string name="consent_action_save">Save File / Context</string>
+    <string name="consent_action_dispatch">Dispatch to My Agent</string>
+    <string name="consent_action_reject">Reject</string>
+    <string name="stage_header">GAZEDROP · FULL SPACE SOPHON STAGE</string>
+    <string name="stage_pin_anchor">Pin WorldAnchor</string>
+    <string name="stage_beam_now">Pinch-Beam Active Payload</string>
+</resources>

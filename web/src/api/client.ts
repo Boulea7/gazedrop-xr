@@ -1,0 +1,175 @@
+import type {
+  ContextCapsule,
+  GazeSession,
+  InboxItem,
+  KiroshiScanResult,
+  PeersSnapshot,
+  TransferRecord,
+  WsEnvelope,
+} from '../protocol/types'
+
+export const DEFAULT_DAEMON_URL = 'http://127.0.0.1:9499'
+
+export class GazeDropDaemonClient {
+  readonly baseUrl: string
+
+  constructor(baseUrl: string = DEFAULT_DAEMON_URL) {
+    this.baseUrl = baseUrl.replace(/\/+$/, '')
+  }
+
+  private async requestJson<T>(path: string, init?: RequestInit): Promise<T> {
+    const resp = await fetch(`${this.baseUrl}${path}`, {
+      ...init,
+      headers: {
+        ...(init?.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
+        ...(init?.headers ?? {}),
+      },
+    })
+    if (!resp.ok) {
+      const txt = await resp.text().catch(() => '')
+      throw new Error(`HTTP ${resp.status}: ${txt || resp.statusText}`)
+    }
+    return (await resp.json()) as T
+  }
+
+  async getPeers(): Promise<PeersSnapshot> {
+    return this.requestJson<PeersSnapshot>('/api/v1/peers')
+  }
+
+  async getInbox(): Promise<{ items?: InboxItem[]; inbox?: InboxItem[] }> {
+    return this.requestJson('/api/v1/inbox')
+  }
+
+  async getTransfers(): Promise<{ transfers?: TransferRecord[] }> {
+    return this.requestJson('/api/v1/transfers')
+  }
+
+  async lockPeer(peerId: string, targetUrl?: string): Promise<GazeSession> {
+    return this.requestJson<GazeSession>('/api/v1/gaze/lock', {
+      method: 'POST',
+      body: JSON.stringify({
+        peer_id: peerId,
+        ...(targetUrl ? { target_url: targetUrl } : {}),
+        auto_confirm: true,
+      }),
+    })
+  }
+
+  async releaseSession(sessionId: string): Promise<void> {
+    await fetch(`${this.baseUrl}/api/v1/gaze/sessions/${encodeURIComponent(sessionId)}`, {
+      method: 'DELETE',
+    })
+  }
+
+  async packWorkspaceCapsule(params: {
+    summary?: string
+    prompt_intent?: string
+    target_agent?: string
+  }): Promise<ContextCapsule> {
+    return this.requestJson<ContextCapsule>('/api/v1/capsule/pack', {
+      method: 'POST',
+      body: JSON.stringify({
+        ...params,
+        include_excerpts: true,
+      }),
+    })
+  }
+
+  async beamCapsule(params: {
+    peer_id: string
+    session_id?: string
+    capsule?: ContextCapsule
+    summary?: string
+    prompt_intent?: string
+    target_agent?: string
+  }): Promise<unknown> {
+    return this.requestJson('/api/v1/beam/capsule', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    })
+  }
+
+  async beamFile(params: {
+    file: File
+    peer_id: string
+    session_id?: string
+    require_consent?: boolean
+  }): Promise<TransferRecord> {
+    const form = new FormData()
+    form.append('file', params.file)
+    form.append('peer_id', params.peer_id)
+    if (params.session_id) form.append('session_id', params.session_id)
+    if (params.require_consent) form.append('require_consent', 'true')
+    return this.requestJson<TransferRecord>('/api/v1/beam/file', {
+      method: 'POST',
+      body: form,
+    })
+  }
+
+  async beamClipboard(params: {
+    peer_id: string
+    session_id?: string
+    text: string
+  }): Promise<TransferRecord> {
+    return this.requestJson<TransferRecord>('/api/v1/beam/clipboard', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    })
+  }
+
+  async approveInbox(
+    id: string,
+    action: 'save' | 'dispatch',
+    targetAgent?: string,
+  ): Promise<InboxItem> {
+    return this.requestJson<InboxItem>(`/api/v1/inbox/${encodeURIComponent(id)}/approve`, {
+      method: 'POST',
+      body: JSON.stringify({
+        action,
+        ...(targetAgent ? { target_agent: targetAgent } : {}),
+      }),
+    })
+  }
+
+  async rejectInbox(id: string, reason = 'Rejected in WebSpatial UI'): Promise<InboxItem> {
+    return this.requestJson<InboxItem>(`/api/v1/inbox/${encodeURIComponent(id)}/reject`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    })
+  }
+
+  async analyzeScan(params: {
+    image_base64: string
+    hint?: string
+    locale?: string
+  }): Promise<KiroshiScanResult> {
+    return this.requestJson<KiroshiScanResult>('/api/v1/scan/analyze', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    })
+  }
+
+  wsUrl(): string {
+    return `${this.baseUrl.replace(/^http/i, 'ws')}/ws`
+  }
+
+  connectWs(handlers: {
+    onOpen: () => void
+    onEvent: (env: WsEnvelope) => void
+    onClose: () => void
+  }): WebSocket {
+    const socket = new WebSocket(this.wsUrl())
+    socket.onopen = handlers.onOpen
+    socket.onmessage = (evt) => {
+      try {
+        const parsed = JSON.parse(String(evt.data)) as WsEnvelope
+        handlers.onEvent(parsed)
+      } catch {
+        // Ignore non-JSON frames cleanly
+      }
+    }
+    socket.onclose = handlers.onClose
+    socket.onerror = () => socket.close()
+    return socket
+  }
+}

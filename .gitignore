@@ -1,0 +1,62 @@
+# OS & Editor
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.idea/
+.vscode/
+
+# Secrets, keys & local runtime state
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.jks
+*.keystore
+tailcat.addr
+daemon-token
+.gazedrop/
+daemon/config.local.yaml
+
+# Large model weights & native archives
+*.onnx
+*.gguf
+*.aar
+
+# Build outputs & Go binaries
+/bin/
+/dist/
+/build/
+/tmp/
+daemon/bin/
+daemon/gazedropd
+daemon/gazedrop
+*.out
+coverage.txt
+
+# WebSpatial / Node
+web/node_modules/
+web/dist/
+web/.vite/
+web/.capture-out/
+web/playwright-report/
+web/test-results/
+
+# Android / Gradle
+android/.gradle/
+android/.kotlin/
+android/build/
+android/app/build/
+android/local.properties
+android/captures/
+*.apk
+*.aab
+*.ap_
+*.dex
+
+# Raw video captures (attach high-res MP4s to GitHub Releases instead)
+captures/
+*.mp4
+*.mov
+*.webm

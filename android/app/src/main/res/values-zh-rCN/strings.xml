@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">GazeDrop 智子快传</string>
+    <string name="app_tagline">对视即锁 · 局域网隔空传文件与 AI 智子意念互通</string>
+    <string name="tagline_trisolaran">不戴 PICO Space Pro 的是面壁者，戴上 Space Pro 的是三体人</string>
+    <string name="status_connected">Mac 智子链路已就绪</string>
+    <string name="status_connecting">正在探测局域网节点…</string>
+    <string name="status_lan_only">仅局域网 mDNS 扫描</string>
+    <string name="action_enter_full_space">进入全景 MR 对视</string>
+    <string name="action_exit_full_space">返回悬浮窗</string>
+    <string name="action_rescan">刷新节点</string>
+    <string name="radar_title">KIROSHI 局域网光学雷达</string>
+    <string name="radar_subtitle">注视节点 1 秒或轻点即可触发 X25519 对视锁定</string>
+    <string name="radar_empty_title">正在等待局域网节点上线</string>
+    <string name="radar_empty_hint">在 Mac 运行 gazedropd（:9499）或开启无线隧道，Mac 工作站与局域网设备将自动浮现。</string>
+    <string name="lock_status_idle">未锁定 · 选择节点开始对视</string>
+    <string name="lock_status_dwelling">Kiroshi 光学对视锁定中…</string>
+    <string name="lock_status_handshaking">正在交换 X25519 密钥与智子符文…</string>
+    <string name="lock_status_locked">对视已锁 · 核对双方四符文一致即可意念投射</string>
+    <string name="action_look_to_lock">对视锁定 (X25519)</string>
+    <string name="action_release_lock">解除锁定</string>
+    <string name="sigil_verify_caption">双向 X25519 零信任符文核验</string>
+    <string name="beam_deck_title">SOPHON 捏合投射舱</string>
+    <string name="tab_capsule">Agent 胶囊</string>
+    <string name="tab_screenshots">头显截图</string>
+    <string name="tab_file_clipboard">文件 / 剪贴板</string>
+    <string name="action_pack_from_mac">采集 Mac 实时上下文</string>
+    <string name="action_beam_capsule">投射三体上下文胶囊</string>
+    <string name="action_beam_screenshot">投射选中截图</string>
+    <string name="action_beam_file">投射已选文件</string>
+    <string name="action_beam_clipboard">闪传剪贴板文本</string>
+    <string name="action_pick_file">选择头显本地文件</string>
+    <string name="action_read_clipboard">读取剪贴板</string>
+    <string name="receipt_sha256_verified">SHA-256 校验通过</string>
+    <string name="consent_gate_badge">TRISOLARAN TELEPATHY · +40dp 悬浮确认门</string>
+    <string name="consent_gate_title_capsule">收到三体 Agent 上下文交接</string>
+    <string name="consent_gate_title_file">收到局域网隔空文件投射</string>
+    <string name="consent_action_save">保存文件 / 上下文</string>
+    <string name="consent_action_dispatch">派发给我的 Agent</string>
+    <string name="consent_action_reject">拒绝</string>
+    <string name="stage_header">GAZEDROP · 全景 MR 智子对视舞台</string>
+    <string name="stage_pin_anchor">钉选空间锚点</string>
+    <string name="stage_beam_now">捏合投射当前载荷</string>
+</resources>

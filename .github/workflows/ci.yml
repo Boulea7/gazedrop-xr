@@ -1,0 +1,137 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  daemon:
+    name: Go Daemon, CLI & MCP (vet, test, build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: daemon/go.mod
+          cache-dependency-path: daemon/go.mod
+      - name: Go vet and race tests
+        working-directory: daemon
+        run: |
+          go vet ./...
+          go test -v -race -count=1 ./...
+      - name: Cross-compile gazedropd and gazedrop binaries
+        working-directory: daemon
+        run: |
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -o /tmp/gazedropd-darwin-arm64 ./cmd/gazedropd
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -o /tmp/gazedrop-darwin-arm64 ./cmd/gazedrop
+          CGO_ENABLED=0 GOOS=linux  GOARCH=arm64 go build -trimpath -o /tmp/gazedropd-linux-arm64 ./cmd/gazedropd
+          CGO_ENABLED=0 GOOS=linux  GOARCH=amd64 go build -trimpath -o /tmp/gazedropd-linux-amd64 ./cmd/gazedropd
+
+  web:
+    name: WebSpatial Client (typecheck, test, build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install dependencies
+        working-directory: web
+        run: npm ci
+      - name: Typecheck (if defined)
+        working-directory: web
+        run: |
+          if node -e 'process.exit(require("./package.json").scripts?.typecheck ? 0 : 1)'; then
+            npm run typecheck
+          else
+            npx tsc --noEmit
+          fi
+      - name: Run tests
+        working-directory: web
+        run: npm test
+      - name: Production build
+        working-directory: web
+        run: npm run build
+
+  android:
+    name: PICO OS 6 Spatial Android APK (test, lint, 16KB ELF)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-home-cache-cleanup: true
+      - name: Run unit tests, lintDebug, and assembleDebug
+        working-directory: android
+        run: ./gradlew testDebugUnitTest lintDebug assembleDebug --no-daemon
+      - name: Verify arm64-v8a and 16KB ELF page alignment
+        working-directory: android
+        run: |
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          ZIPALIGN="$(find "$ANDROID_HOME/build-tools" -name zipalign -type f | sort -V | tail -n1)"
+          "$ZIPALIGN" -c -P 16 4 "$APK"
+          python3 - <<'PY'
+          import struct, zipfile
+          with zipfile.ZipFile("app/build/outputs/apk/debug/app-debug.apk", "r") as zf:
+              sos = [n for n in zf.namelist() if n.endswith(".so")]
+              abis = sorted({n.split("/")[1] for n in sos if n.startswith("lib/")})
+              assert not abis or abis == ["arm64-v8a"], f"Unexpected ABIs: {abis}"
+              for name in sos:
+                  data = zf.read(name)
+                  if data[:4] != b"\x7fELF":
+                      continue
+                  e_phoff = struct.unpack_from("<Q", data, 32)[0]
+                  e_phentsize = struct.unpack_from("<H", data, 54)[0]
+                  e_phnum = struct.unpack_from("<H", data, 56)[0]
+                  for i in range(e_phnum):
+                      off = e_phoff + i * e_phentsize
+                      p_type = struct.unpack_from("<I", data, off)[0]
+                      if p_type == 1:  # PT_LOAD
+                          p_align = struct.unpack_from("<Q", data, off + 48)[0]
+                          assert p_align >= 16384 and p_align % 16384 == 0, f"{name}: PT_LOAD p_align={p_align}"
+          print(f"Verified 16KB ELF alignment ({len(sos)} native libs, ABIs={abis}).")
+          PY
+      - name: Verify PXRC-Package-R1001 3-layer spatial launcher icons
+        working-directory: android
+        run: |
+          python3 - <<'PY'
+          import pathlib, struct, zlib
+          res_dir = pathlib.Path("app/src/main/res")
+          layers = sorted(res_dir.rglob("icon_3d_layer_*.png"))
+          sdfs = sorted(res_dir.rglob("icon_3d_sdf_*.png"))
+          assert len(layers) >= 3, f"Expected >=3 icon_3d_layer_*.png, found {[p.name for p in layers]}"
+          assert len(sdfs) >= 3, f"Expected >=3 icon_3d_sdf_*.png, found {[p.name for p in sdfs]}"
+          for p in layers:
+              data = p.read_bytes()
+              assert data[:8] == b"\x89PNG\r\n\x1a\n", f"{p} is not PNG"
+              w, h = struct.unpack_from(">II", data, 16)
+              assert (w, h) == (1024, 1024), f"{p}: expected 1024x1024, got {w}x{h}"
+          print(f"Verified PXRC-Package-R1001 3-layer spatial icons ({len(layers)} layers, {len(sdfs)} SDFs).")
+          PY
+
+  audit:
+    name: Zero-Leak & Hygiene Audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check for private keys, secrets, and forbidden artifacts
+        run: |
+          python3 scripts/zero-leak-audit.py
+          if git ls-files | grep -E '\.(pem|key|p12|jks|keystore|apk|mp4|mov)$'; then
+            echo "Forbidden binary or key file tracked in git!"
+            exit 1
+          fi
+          if git grep -nE 'BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY|ghp_[A-Za-z0-9]{30,}|sk-[A-Za-z0-9]{20,}' -- ':!.github/workflows/ci.yml'; then
+            echo "Potential secret pattern detected!"
+            exit 1
+          fi
+          echo "Zero-leak hygiene audit passed."

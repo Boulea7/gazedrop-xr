@@ -1,0 +1,1050 @@
+package server
+
+import (
+	"context"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Boulea7/gazedrop-xr/daemon/internal/capsule"
+	"github.com/Boulea7/gazedrop-xr/daemon/internal/discovery"
+	"github.com/Boulea7/gazedrop-xr/daemon/internal/events"
+	"github.com/Boulea7/gazedrop-xr/daemon/internal/handshake"
+	"github.com/Boulea7/gazedrop-xr/daemon/internal/model"
+	"github.com/Boulea7/gazedrop-xr/daemon/internal/notify"
+	"github.com/Boulea7/gazedrop-xr/daemon/internal/scan"
+	"github.com/Boulea7/gazedrop-xr/daemon/internal/transfer"
+)
+
+const Version = "0.1.0"
+
+// Config configures the GazeDrop XR HTTP/WS daemon server.
+type Config struct {
+	ListenAddr     string
+	PeerID         string
+	DisplayName    string
+	DeviceKind     string
+	AvatarColor    string
+	DownloadsDir   string
+	StagingDir     string
+	InboxDir       string
+	FileConsent    bool
+	SyncClipboard  bool
+	DispatchExec   bool
+	DisableMDNS    bool
+	DisableScan    bool
+	DisableNotify  bool
+	ControlToken   string
+	HTTPClient     *http.Client
+	DispatchFn     capsule.DispatchFunc
+	AgentScannerFn func(context.Context) []model.ActiveAgent
+	ScanOptions    scan.Options
+}
+
+// Server owns all GazeDrop XR subsystems and exposes the REST + WebSocket API.
+type Server struct {
+	cfg       Config
+	startedAt time.Time
+	Hub       *events.Hub
+	Registry  *discovery.Registry
+	Handshake *handshake.Manager
+	Transfer  *transfer.Manager
+	Inbox     *capsule.InboxManager
+	Scanner   *scan.Analyzer
+	Notifier  *notify.Notifier
+	handler   http.Handler
+}
+
+// New constructs a fully wired GazeDrop XR server.
+func New(cfg Config) *Server {
+	if strings.TrimSpace(cfg.ListenAddr) == "" {
+		cfg.ListenAddr = fmt.Sprintf(":%d", model.DefaultPort)
+	}
+	port := parsePort(cfg.ListenAddr, model.DefaultPort)
+
+	hub := events.NewHub()
+	notifier := notify.New(!cfg.DisableNotify)
+	httpClient := cfg.HTTPClient
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: 20 * time.Second}
+	}
+
+	reg := discovery.NewRegistry(discovery.Options{
+		PeerID:         cfg.PeerID,
+		DisplayName:    cfg.DisplayName,
+		DeviceKind:     cfg.DeviceKind,
+		AvatarColor:    cfg.AvatarColor,
+		Port:           port,
+		DisableMDNS:    cfg.DisableMDNS,
+		DisableScan:    cfg.DisableScan,
+		HTTPClient:     httpClient,
+		AgentScannerFn: cfg.AgentScannerFn,
+		OnPeerUpdated: func(card model.IdentityCard) {
+			hub.Publish("peer.updated", card)
+		},
+		OnPeerLost: func(card model.IdentityCard) {
+			hub.Publish("peer.lost", card)
+		},
+	})
+
+	hs := handshake.NewManager(httpClient)
+	inbox := capsule.NewInboxManager(capsule.InboxOptions{
+		InboxDir:     cfg.InboxDir,
+		DispatchExec: cfg.DispatchExec,
+		Hub:          hub,
+		Notifier:     notifier,
+		HTTPClient:   httpClient,
+		DispatchFn:   cfg.DispatchFn,
+	})
+
+	xfer := transfer.NewManager(transfer.Options{
+		DownloadsDir:   cfg.DownloadsDir,
+		StagingDir:     cfg.StagingDir,
+		RequireConsent: cfg.FileConsent,
+		SyncClipboard:  cfg.SyncClipboard,
+		Hub:            hub,
+		Notifier:       notifier,
+		HTTPClient:     httpClient,
+		OnPendingFile: func(rec model.TransferRecord, sigil string, sigilSymbols []string) {
+			inbox.AddPendingFile(rec, sigil, sigilSymbols)
+		},
+	})
+	inbox.SetFileHooks(capsule.FileDecisionHooks{
+		Approve: xfer.FinalizePendingFile,
+		Reject:  xfer.RejectPendingFile,
+	})
+
+	scanner := scan.NewAnalyzer(cfg.ScanOptions)
+
+	s := &Server{
+		cfg:       cfg,
+		startedAt: time.Now().UTC(),
+		Hub:       hub,
+		Registry:  reg,
+		Handshake: hs,
+		Transfer:  xfer,
+		Inbox:     inbox,
+		Scanner:   scanner,
+		Notifier:  notifier,
+	}
+
+	hub.SetSnapshotProvider(func() any {
+		return map[string]any{
+			"self":      s.Registry.Self(),
+			"peers":     s.Registry.ListPeers(),
+			"sessions":  s.Handshake.List(),
+			"inbox":     s.Inbox.List(""),
+			"transfers": s.Transfer.List(),
+		}
+	})
+
+	s.handler = s.buildRouter()
+	return s
+}
+
+// Start starts discovery and background maintenance loops.
+func (s *Server) Start(ctx context.Context) error {
+	return s.Registry.Start(ctx)
+}
+
+// Stop stops background services cleanly.
+func (s *Server) Stop() {
+	s.Registry.Stop()
+}
+
+// Handler returns the HTTP handler for net/http or httptest.
+func (s *Server) Handler() http.Handler {
+	return s.handler
+}
+
+func (s *Server) buildRouter() http.Handler {
+	mux := http.NewServeMux()
+
+	// Public & LAN Peer-to-Peer endpoints
+	mux.HandleFunc("GET /api/v1/health", s.handleHealth)
+	mux.HandleFunc("GET /api/v1/self", s.handleSelf)
+	mux.HandleFunc("POST /api/v1/peers/announce", s.handlePeerAnnounce)
+	mux.HandleFunc("POST /api/v1/handshake/init", s.handleHandshakeInit)
+	mux.HandleFunc("POST /api/v1/handshake/confirm", s.handleHandshakeConfirm)
+	mux.HandleFunc("POST /api/v1/transfers/upload", s.handleTransferUpload)
+	mux.HandleFunc("POST /api/v1/transfers/init", s.handleTransferInit)
+	mux.HandleFunc("PUT /api/v1/transfers/{id}/chunk", s.handleTransferChunk)
+	mux.HandleFunc("POST /api/v1/transfers/{id}/complete", s.handleTransferComplete)
+	mux.HandleFunc("POST /api/v1/capsules/receive", s.handleCapsuleReceive)
+
+	// Local control & real-time telemetry endpoints (loopback or X-GazeDrop-Control-Token)
+	mux.Handle("GET /ws", s.requireLocalControl(http.HandlerFunc(s.Hub.ServeWS)))
+	mux.Handle("GET /api/v1/peers", s.requireLocalControl(http.HandlerFunc(s.handlePeers)))
+	mux.Handle("GET /api/v1/gaze/sessions", s.requireLocalControl(http.HandlerFunc(s.handleListSessions)))
+	mux.Handle("POST /api/v1/gaze/lock", s.requireLocalControl(http.HandlerFunc(s.handleGazeLock)))
+	mux.Handle("DELETE /api/v1/gaze/sessions/{id}", s.requireLocalControl(http.HandlerFunc(s.handleRevokeSession)))
+	mux.Handle("POST /api/v1/beam/file", s.requireLocalControl(http.HandlerFunc(s.handleBeamFile)))
+	mux.Handle("POST /api/v1/beam/clipboard", s.requireLocalControl(http.HandlerFunc(s.handleBeamClipboard)))
+	mux.Handle("POST /api/v1/capsule/pack", s.requireLocalControl(http.HandlerFunc(s.handleCapsulePack)))
+	mux.Handle("POST /api/v1/beam/capsule", s.requireLocalControl(http.HandlerFunc(s.handleBeamCapsule)))
+	mux.Handle("GET /api/v1/transfers", s.requireLocalControl(http.HandlerFunc(s.handleListTransfers)))
+	mux.Handle("GET /api/v1/transfers/{id}", s.requireLocalControl(http.HandlerFunc(s.handleGetTransfer)))
+	mux.Handle("GET /api/v1/transfers/{id}/download", s.requireLocalControl(http.HandlerFunc(s.handleDownloadTransfer)))
+	mux.Handle("GET /api/v1/inbox", s.requireLocalControl(http.HandlerFunc(s.handleListInbox)))
+	mux.Handle("POST /api/v1/inbox/{id}/approve", s.requireLocalControl(http.HandlerFunc(s.handleApproveInbox)))
+	mux.Handle("POST /api/v1/inbox/{id}/reject", s.requireLocalControl(http.HandlerFunc(s.handleRejectInbox)))
+	mux.Handle("POST /api/v1/scan/analyze", s.requireLocalControl(http.HandlerFunc(s.handleScanAnalyze)))
+
+	return corsMiddleware(mux)
+}
+
+func (s *Server) requireLocalControl(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isLoopbackRemote(r.RemoteAddr) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if s.cfg.ControlToken != "" {
+			tok := strings.TrimSpace(r.Header.Get("X-GazeDrop-Control-Token"))
+			if tok == "" {
+				tok = extractBearer(r.Header.Get("Authorization"))
+			}
+			if tok != "" && subtle.ConstantTimeCompare([]byte(tok), []byte(s.cfg.ControlToken)) == 1 {
+				next.ServeHTTP(w, r)
+				return
+			}
+		}
+		writeError(w, http.StatusForbidden, "local control endpoint requires loopback connection or valid control token")
+	})
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	self := s.Registry.Self()
+	writeJSON(w, http.StatusOK, model.HealthResponse{
+		Status:          "ok",
+		Service:         "gazedropd",
+		Version:         Version,
+		PeerID:          self.PeerID,
+		DisplayName:     self.DisplayName,
+		DeviceKind:      self.DeviceKind,
+		Port:            self.Port,
+		UptimeSeconds:   int64(time.Since(s.startedAt).Seconds()),
+		PeerCount:       len(s.Registry.ListPeers()),
+		PendingInbox:    s.Inbox.PendingCount(),
+		ProtocolVersion: model.ProtocolVersion,
+	})
+}
+
+func (s *Server) handleSelf(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.Registry.Self())
+}
+
+func (s *Server) handlePeers(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, model.PeersResponse{
+		Self:              s.Registry.Self(),
+		Peers:             s.Registry.ListPeers(),
+		Sessions:          s.Handshake.List(),
+		PendingInboxCount: s.Inbox.PendingCount(),
+	})
+}
+
+func (s *Server) handlePeerAnnounce(w http.ResponseWriter, r *http.Request) {
+	var card model.IdentityCard
+	if err := json.NewDecoder(io.LimitReader(r.Body, 128*1024)).Decode(&card); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid identity card JSON: "+err.Error())
+		return
+	}
+	if strings.TrimSpace(card.PeerID) == "" {
+		writeError(w, http.StatusBadRequest, "peer_id is required")
+		return
+	}
+	if len(card.Addresses) == 0 {
+		if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+			if ip := net.ParseIP(host); ip != nil && !ip.IsLoopback() {
+				card.Addresses = []string{ip.String()}
+			}
+		}
+	}
+	card.Source = "announce"
+	added := s.Registry.UpsertPeer(card, false)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":    true,
+		"added": added,
+		"peer":  card,
+	})
+}
+
+func (s *Server) handleHandshakeInit(w http.ResponseWriter, r *http.Request) {
+	var req model.HandshakeInitRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, 32*1024)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid handshake init JSON")
+		return
+	}
+	resp, sess, err := s.Handshake.HandleInit(req, s.Registry.Self())
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.Hub.Publish("gaze_lock.pending", sess)
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleHandshakeConfirm(w http.ResponseWriter, r *http.Request) {
+	var req model.HandshakeConfirmRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid handshake confirm JSON")
+		return
+	}
+	resp, sess, err := s.Handshake.HandleConfirm(req)
+	if err != nil {
+		writeError(w, http.StatusUnauthorized, err.Error())
+		return
+	}
+	s.Hub.Publish("gaze_lock.established", sess)
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"sessions": s.Handshake.List(),
+	})
+}
+
+func (s *Server) handleGazeLock(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		PeerID      string `json:"peer_id"`
+		TargetURL   string `json:"target_url"`
+		TTLSeconds  int    `json:"ttl_seconds"`
+		AutoConfirm *bool  `json:"auto_confirm"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 32*1024)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid gaze lock request")
+		return
+	}
+	targetURL, _, ok := s.Registry.ResolvePeerURL(req.PeerID, req.TargetURL)
+	if !ok {
+		writeError(w, http.StatusNotFound, "peer not found and no target_url provided")
+		return
+	}
+	autoConfirm := true
+	if req.AutoConfirm != nil {
+		autoConfirm = *req.AutoConfirm
+	}
+
+	sess, err := s.Handshake.InitiateWithPeer(r.Context(), targetURL, s.Registry.Self(), req.TTLSeconds, autoConfirm)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	if sess.Status == "locked" {
+		s.Hub.Publish("gaze_lock.established", sess)
+	} else {
+		s.Hub.Publish("gaze_lock.pending", sess)
+	}
+	writeJSON(w, http.StatusOK, sess)
+}
+
+func (s *Server) handleRevokeSession(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	sess, ok := s.Handshake.Revoke(id)
+	if !ok {
+		writeError(w, http.StatusNotFound, "session not found")
+		return
+	}
+	s.Hub.Publish("gaze_lock.closed", sess)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "session": sess})
+}
+
+func (s *Server) verifyOptionalPeerSession(r *http.Request, sessionID string) (model.GazeSession, error) {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		sid = strings.TrimSpace(r.Header.Get("X-GazeDrop-Session"))
+	}
+	if sid == "" {
+		return model.GazeSession{}, nil
+	}
+	token := extractBearer(r.Header.Get("Authorization"))
+	if token == "" {
+		token = strings.TrimSpace(r.Header.Get("X-GazeDrop-Token"))
+	}
+	sess, ok := s.Handshake.VerifyToken(sid, token)
+	if !ok {
+		return model.GazeSession{}, errors.New("invalid or expired Gaze-Lock session token")
+	}
+	return sess, nil
+}
+
+func (s *Server) handleTransferUpload(w http.ResponseWriter, r *http.Request) {
+	sess, err := s.verifyOptionalPeerSession(r, "")
+	if err != nil {
+		writeError(w, http.StatusUnauthorized, err.Error())
+		return
+	}
+
+	params := transfer.ReceiveParams{
+		TransferID:     r.Header.Get("X-GazeDrop-Transfer-ID"),
+		SessionID:      sess.SessionID,
+		Sigil:          sess.Sigil,
+		SigilSymbols:   sess.SigilSymbols,
+		SenderID:       firstNonEmpty(r.Header.Get("X-GazeDrop-Sender-ID"), sess.PeerID),
+		SenderName:     firstNonEmpty(r.Header.Get("X-GazeDrop-Sender-Name"), sess.PeerName),
+		Filename:       r.Header.Get("X-GazeDrop-Filename"),
+		MimeType:       r.Header.Get("X-GazeDrop-Mime"),
+		Kind:           r.Header.Get("X-GazeDrop-Kind"),
+		ExpectedSHA256: r.Header.Get("X-GazeDrop-SHA256"),
+		RequireConsent: strings.EqualFold(r.Header.Get("X-GazeDrop-Require-Consent"), "true"),
+	}
+	if sizeHdr := r.Header.Get("X-GazeDrop-Size"); sizeHdr != "" {
+		if n, err := strconv.ParseInt(sizeHdr, 10, 64); err == nil && n >= 0 {
+			params.TotalBytes = n
+		}
+	} else if r.ContentLength > 0 {
+		params.TotalBytes = r.ContentLength
+	}
+
+	var reader io.Reader = r.Body
+	if strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "multipart/form-data") {
+		mr, err := r.MultipartReader()
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid multipart upload: "+err.Error())
+			return
+		}
+		var fileFound bool
+		for {
+			part, err := mr.NextPart()
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				writeError(w, http.StatusBadRequest, "read multipart part: "+err.Error())
+				return
+			}
+			if part.FormName() == "file" {
+				if params.Filename == "" {
+					params.Filename = part.FileName()
+				}
+				if params.MimeType == "" {
+					params.MimeType = part.Header.Get("Content-Type")
+				}
+				reader = part
+				fileFound = true
+				break
+			}
+		}
+		if !fileFound {
+			writeError(w, http.StatusBadRequest, "multipart form missing 'file' field")
+			return
+		}
+	}
+
+	rec, err := s.Transfer.ReceiveStream(params, reader)
+	if err != nil {
+		status := http.StatusBadRequest
+		if strings.Contains(err.Error(), "sha256 mismatch") {
+			status = http.StatusUnprocessableEntity
+		}
+		writeError(w, status, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, rec)
+}
+
+func (s *Server) handleTransferInit(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		TransferID     string `json:"transfer_id"`
+		SessionID      string `json:"session_id"`
+		SenderID       string `json:"sender_id"`
+		SenderName     string `json:"sender_name"`
+		Filename       string `json:"filename"`
+		MimeType       string `json:"mime_type"`
+		Kind           string `json:"kind"`
+		TotalBytes     int64  `json:"total_bytes"`
+		ExpectedSHA256 string `json:"sha256"`
+		RequireConsent bool   `json:"require_consent"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 32*1024)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid transfer init JSON")
+		return
+	}
+	sess, err := s.verifyOptionalPeerSession(r, req.SessionID)
+	if err != nil {
+		writeError(w, http.StatusUnauthorized, err.Error())
+		return
+	}
+	rec, chunkSize, err := s.Transfer.InitChunked(transfer.ReceiveParams{
+		TransferID:     req.TransferID,
+		SessionID:      sess.SessionID,
+		Sigil:          sess.Sigil,
+		SigilSymbols:   sess.SigilSymbols,
+		SenderID:       firstNonEmpty(req.SenderID, sess.PeerID),
+		SenderName:     firstNonEmpty(req.SenderName, sess.PeerName),
+		Filename:       req.Filename,
+		MimeType:       req.MimeType,
+		Kind:           req.Kind,
+		TotalBytes:     req.TotalBytes,
+		ExpectedSHA256: req.ExpectedSHA256,
+		RequireConsent: req.RequireConsent,
+	})
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"transfer":   rec,
+		"chunk_size": chunkSize,
+	})
+}
+
+func (s *Server) handleTransferChunk(w http.ResponseWriter, r *http.Request) {
+	if _, err := s.verifyOptionalPeerSession(r, ""); err != nil {
+		writeError(w, http.StatusUnauthorized, err.Error())
+		return
+	}
+	id := r.PathValue("id")
+	offsetStr := r.URL.Query().Get("offset")
+	offset, err := strconv.ParseInt(offsetStr, 10, 64)
+	if err != nil || offset < 0 {
+		writeError(w, http.StatusBadRequest, "valid non-negative offset query parameter is required")
+		return
+	}
+	rec, err := s.Transfer.WriteChunk(id, offset, r.Body)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, rec)
+}
+
+func (s *Server) handleTransferComplete(w http.ResponseWriter, r *http.Request) {
+	if _, err := s.verifyOptionalPeerSession(r, ""); err != nil {
+		writeError(w, http.StatusUnauthorized, err.Error())
+		return
+	}
+	id := r.PathValue("id")
+	var req struct {
+		SHA256 string `json:"sha256"`
+	}
+	_ = json.NewDecoder(io.LimitReader(r.Body, 8*1024)).Decode(&req)
+	rec, err := s.Transfer.CompleteChunked(id, req.SHA256)
+	if err != nil {
+		writeError(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, rec)
+}
+
+func (s *Server) handleCapsuleReceive(w http.ResponseWriter, r *http.Request) {
+	bodyBytes, err := io.ReadAll(io.LimitReader(r.Body, 2<<20))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "failed reading capsule payload")
+		return
+	}
+	var wrapper struct {
+		SessionID string                `json:"session_id"`
+		Capsule   *model.ContextCapsule `json:"capsule"`
+	}
+	var cap model.ContextCapsule
+	var sessionID string
+	if err := json.Unmarshal(bodyBytes, &wrapper); err == nil && wrapper.Capsule != nil {
+		cap = *wrapper.Capsule
+		sessionID = wrapper.SessionID
+	} else {
+		if err := json.Unmarshal(bodyBytes, &cap); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid ContextCapsule JSON: "+err.Error())
+			return
+		}
+	}
+
+	sess, err := s.verifyOptionalPeerSession(r, sessionID)
+	if err != nil {
+		writeError(w, http.StatusUnauthorized, err.Error())
+		return
+	}
+	if cap.Sender.PeerID == "" && sess.PeerID != "" {
+		cap.Sender.PeerID = sess.PeerID
+	}
+	if cap.Sender.DisplayName == "" && sess.PeerName != "" {
+		cap.Sender.DisplayName = sess.PeerName
+	}
+	if cap.Sender.DeviceKind == "" && sess.PeerKind != "" {
+		cap.Sender.DeviceKind = sess.PeerKind
+	}
+
+	item := s.Inbox.ReceiveCapsule(cap, sess.SessionID, sess.Sigil, sess.SigilSymbols)
+	writeJSON(w, http.StatusAccepted, item)
+}
+
+func (s *Server) ensureOutboundSession(ctx context.Context, peerID, targetURL, sessionID string) (model.GazeSession, error) {
+	if sessionID != "" {
+		if sess, ok := s.Handshake.Get(sessionID); ok {
+			return sess, nil
+		}
+	}
+	if sess, ok := s.Handshake.FindActiveByPeer(peerID, targetURL); ok {
+		return sess, nil
+	}
+	sess, err := s.Handshake.InitiateWithPeer(ctx, targetURL, s.Registry.Self(), 0, true)
+	if err != nil {
+		return model.GazeSession{}, err
+	}
+	s.Hub.Publish("gaze_lock.established", sess)
+	return sess, nil
+}
+
+func (s *Server) handleBeamFile(w http.ResponseWriter, r *http.Request) {
+	var (
+		peerID         string
+		targetURL      string
+		sessionID      string
+		filePath       string
+		filename       string
+		mimeType       string
+		kind           string
+		content        []byte
+		requireConsent bool
+	)
+
+	ct := strings.ToLower(r.Header.Get("Content-Type"))
+	if strings.HasPrefix(ct, "multipart/form-data") {
+		if err := r.ParseMultipartForm(64 << 20); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid multipart beam request: "+err.Error())
+			return
+		}
+		peerID = r.FormValue("peer_id")
+		targetURL = r.FormValue("target_url")
+		sessionID = r.FormValue("session_id")
+		kind = r.FormValue("kind")
+		requireConsent = strings.EqualFold(r.FormValue("require_consent"), "true")
+		f, hdr, err := r.FormFile("file")
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "missing 'file' in multipart request")
+			return
+		}
+		defer f.Close()
+		data, err := io.ReadAll(io.LimitReader(f, 256<<20))
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "read multipart file: "+err.Error())
+			return
+		}
+		content = data
+		filename = firstNonEmpty(r.FormValue("filename"), hdr.Filename)
+		mimeType = firstNonEmpty(r.FormValue("mime"), hdr.Header.Get("Content-Type"))
+	} else {
+		var req struct {
+			PeerID         string `json:"peer_id"`
+			TargetURL      string `json:"target_url"`
+			SessionID      string `json:"session_id"`
+			FilePath       string `json:"file_path"`
+			Filename       string `json:"filename"`
+			Mime           string `json:"mime"`
+			ContentBase64  string `json:"content_base64"`
+			TextContent    string `json:"text_content"`
+			Kind           string `json:"kind"`
+			RequireConsent bool   `json:"require_consent"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 64<<20)).Decode(&req); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid beam file JSON: "+err.Error())
+			return
+		}
+		peerID = req.PeerID
+		targetURL = req.TargetURL
+		sessionID = req.SessionID
+		filePath = req.FilePath
+		filename = req.Filename
+		mimeType = req.Mime
+		kind = req.Kind
+		requireConsent = req.RequireConsent
+		if req.ContentBase64 != "" {
+			decoded, err := base64.StdEncoding.DecodeString(req.ContentBase64)
+			if err != nil {
+				writeError(w, http.StatusBadRequest, "invalid content_base64")
+				return
+			}
+			content = decoded
+		} else if req.TextContent != "" {
+			content = []byte(req.TextContent)
+			if kind == "" {
+				kind = "clipboard"
+			}
+		}
+	}
+
+	resolvedURL, peerCard, ok := s.Registry.ResolvePeerURL(peerID, targetURL)
+	if !ok {
+		writeError(w, http.StatusNotFound, "peer not found; pass valid peer_id or target_url")
+		return
+	}
+	if filePath == "" && len(content) == 0 {
+		writeError(w, http.StatusBadRequest, "file_path, content_base64, text_content, or multipart file is required")
+		return
+	}
+
+	sess, _ := s.ensureOutboundSession(r.Context(), peerCard.PeerID, resolvedURL, sessionID)
+
+	rec, err := s.Transfer.SendFile(r.Context(), transfer.SendParams{
+		TargetURL:    resolvedURL,
+		PeerID:       firstNonEmpty(peerCard.PeerID, sess.PeerID),
+		PeerName:     firstNonEmpty(peerCard.DisplayName, sess.PeerName),
+		SessionID:    sess.SessionID,
+		SessionToken: sess.SessionToken,
+		Sigil:        sess.Sigil,
+		Sender:       s.Registry.Self(),
+		FilePath:     filePath,
+		Filename:     filename,
+		MimeType:     mimeType,
+		Kind:         kind,
+		Content:      content,
+		RequireCons:  requireConsent,
+	})
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, rec)
+}
+
+func (s *Server) handleBeamClipboard(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		PeerID         string `json:"peer_id"`
+		TargetURL      string `json:"target_url"`
+		SessionID      string `json:"session_id"`
+		Text           string `json:"text"`
+		Filename       string `json:"filename"`
+		RequireConsent bool   `json:"require_consent"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid beam clipboard JSON")
+		return
+	}
+	text := req.Text
+	if text == "" {
+		var err error
+		text, err = notify.ReadClipboardText(r.Context())
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "failed to read local clipboard: "+err.Error())
+			return
+		}
+	}
+	resolvedURL, peerCard, ok := s.Registry.ResolvePeerURL(req.PeerID, req.TargetURL)
+	if !ok {
+		writeError(w, http.StatusNotFound, "peer not found; pass valid peer_id or target_url")
+		return
+	}
+	sess, _ := s.ensureOutboundSession(r.Context(), peerCard.PeerID, resolvedURL, req.SessionID)
+	rec, err := s.Transfer.SendFile(r.Context(), transfer.SendParams{
+		TargetURL:    resolvedURL,
+		PeerID:       firstNonEmpty(peerCard.PeerID, sess.PeerID),
+		PeerName:     firstNonEmpty(peerCard.DisplayName, sess.PeerName),
+		SessionID:    sess.SessionID,
+		SessionToken: sess.SessionToken,
+		Sigil:        sess.Sigil,
+		Sender:       s.Registry.Self(),
+		Filename:     firstNonEmpty(req.Filename, fmt.Sprintf("clipboard-%d.txt", time.Now().Unix())),
+		MimeType:     "text/plain; charset=utf-8",
+		Kind:         "clipboard",
+		Content:      []byte(text),
+		RequireCons:  req.RequireConsent,
+	})
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, rec)
+}
+
+func (s *Server) handleCapsulePack(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		CWD             string   `json:"cwd"`
+		Summary         string   `json:"summary"`
+		PromptIntent    string   `json:"prompt_intent"`
+		TargetAgent     string   `json:"target_agent"`
+		KeyFiles        []string `json:"key_files"`
+		IncludeExcerpts bool     `json:"include_excerpts"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 256*1024)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		writeError(w, http.StatusBadRequest, "invalid capsule pack JSON")
+		return
+	}
+	self := s.Registry.Self()
+	cap, err := capsule.PackWorkspace(r.Context(), capsule.PackOptions{
+		CWD: req.CWD,
+		Sender: model.CapsuleSender{
+			PeerID:      self.PeerID,
+			DisplayName: self.DisplayName,
+			DeviceKind:  self.DeviceKind,
+			AvatarColor: self.AvatarColor,
+		},
+		Summary:         req.Summary,
+		PromptIntent:    req.PromptIntent,
+		TargetAgent:     req.TargetAgent,
+		KeyFiles:        req.KeyFiles,
+		IncludeExcerpts: req.IncludeExcerpts,
+	})
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, cap)
+}
+
+func (s *Server) handleBeamCapsule(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		PeerID          string                `json:"peer_id"`
+		TargetURL       string                `json:"target_url"`
+		SessionID       string                `json:"session_id"`
+		Capsule         *model.ContextCapsule `json:"capsule"`
+		CWD             string                `json:"cwd"`
+		RepoName        string                `json:"repo_name"`
+		Branch          string                `json:"branch"`
+		Summary         string                `json:"summary"`
+		PromptIntent    string                `json:"prompt_intent"`
+		TargetAgent     string                `json:"target_agent"`
+		KeyFiles        []string              `json:"key_files"`
+		IncludeExcerpts bool                  `json:"include_excerpts"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 2<<20)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid beam capsule JSON: "+err.Error())
+		return
+	}
+	resolvedURL, peerCard, ok := s.Registry.ResolvePeerURL(req.PeerID, req.TargetURL)
+	if !ok {
+		writeError(w, http.StatusNotFound, "peer not found; pass valid peer_id or target_url")
+		return
+	}
+
+	self := s.Registry.Self()
+	sender := model.CapsuleSender{
+		PeerID:      self.PeerID,
+		DisplayName: self.DisplayName,
+		DeviceKind:  self.DeviceKind,
+		AvatarColor: self.AvatarColor,
+	}
+
+	var cap model.ContextCapsule
+	if req.Capsule != nil {
+		cap = *req.Capsule
+		if cap.Sender.PeerID == "" {
+			cap.Sender = sender
+		}
+	} else if req.CWD != "" {
+		packed, err := capsule.PackWorkspace(r.Context(), capsule.PackOptions{
+			CWD:             req.CWD,
+			Sender:          sender,
+			Summary:         req.Summary,
+			PromptIntent:    req.PromptIntent,
+			TargetAgent:     req.TargetAgent,
+			KeyFiles:        req.KeyFiles,
+			IncludeExcerpts: req.IncludeExcerpts,
+		})
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		cap = packed
+	} else {
+		cap = model.ContextCapsule{
+			Version:      model.CapsuleVersion,
+			Sender:       sender,
+			RepoName:     firstNonEmpty(req.RepoName, "workspace"),
+			Branch:       firstNonEmpty(req.Branch, "main"),
+			Summary:      req.Summary,
+			KeyFiles:     req.KeyFiles,
+			PromptIntent: req.PromptIntent,
+			TargetAgent:  req.TargetAgent,
+			Timestamp:    model.NowRFC3339(),
+		}
+	}
+
+	sess, _ := s.ensureOutboundSession(r.Context(), peerCard.PeerID, resolvedURL, req.SessionID)
+	if sess.Sigil != "" {
+		cap.Sender.Sigil = sess.Sigil
+	}
+
+	remoteItem, err := s.Inbox.SendCapsule(r.Context(), resolvedURL, sess.SessionID, sess.SessionToken, cap)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"sent":              true,
+		"session":           sess,
+		"capsule":           cap,
+		"remote_inbox_item": remoteItem,
+	})
+}
+
+func (s *Server) handleListTransfers(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"transfers": s.Transfer.List(),
+	})
+}
+
+func (s *Server) handleGetTransfer(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	rec, ok := s.Transfer.Get(id)
+	if !ok {
+		writeError(w, http.StatusNotFound, "transfer not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, rec)
+}
+
+func (s *Server) handleDownloadTransfer(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	rec, ok := s.Transfer.Get(id)
+	if !ok || rec.SavedPath == "" {
+		writeError(w, http.StatusNotFound, "saved transfer file not found")
+		return
+	}
+	if _, err := os.Stat(rec.SavedPath); err != nil {
+		writeError(w, http.StatusNotFound, "saved file no longer on disk")
+		return
+	}
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filepath.Base(rec.SavedPath)))
+	if rec.MimeType != "" {
+		w.Header().Set("Content-Type", rec.MimeType)
+	}
+	http.ServeFile(w, r, rec.SavedPath)
+}
+
+func (s *Server) handleListInbox(w http.ResponseWriter, r *http.Request) {
+	status := r.URL.Query().Get("status")
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items":         s.Inbox.List(status),
+		"pending_count": s.Inbox.PendingCount(),
+	})
+}
+
+func (s *Server) handleApproveInbox(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req struct {
+		Action      string `json:"action"`
+		TargetAgent string `json:"target_agent"`
+	}
+	_ = json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&req)
+	item, err := s.Inbox.Approve(r.Context(), id, capsule.ApproveOptions{
+		Action:      req.Action,
+		TargetAgent: req.TargetAgent,
+	})
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, item)
+}
+
+func (s *Server) handleRejectInbox(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req struct {
+		Reason string `json:"reason"`
+	}
+	_ = json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&req)
+	item, err := s.Inbox.Reject(id, req.Reason)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, item)
+}
+
+func (s *Server) handleScanAnalyze(w http.ResponseWriter, r *http.Request) {
+	var req model.KiroshiScanRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, 24<<20)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid scan analyze JSON: "+err.Error())
+		return
+	}
+	result, err := s.Scanner.Analyze(r.Context(), req)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.Hub.Publish("scan.completed", result)
+	writeJSON(w, http.StatusOK, result)
+}
+
+func corsMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		origin := r.Header.Get("Origin")
+		if origin != "" && isAllowedOrigin(origin) {
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Vary", "Origin")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-GazeDrop-Control-Token, X-GazeDrop-Session, X-GazeDrop-Token, X-GazeDrop-Transfer-ID, X-GazeDrop-Sender-ID, X-GazeDrop-Sender-Name, X-GazeDrop-Filename, X-GazeDrop-Mime, X-GazeDrop-Size, X-GazeDrop-SHA256, X-GazeDrop-Kind, X-GazeDrop-Require-Consent")
+		}
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func isAllowedOrigin(origin string) bool {
+	o := strings.ToLower(strings.TrimSpace(origin))
+	return o == "null" ||
+		strings.HasPrefix(o, "http://localhost") ||
+		strings.HasPrefix(o, "https://localhost") ||
+		strings.HasPrefix(o, "http://127.0.0.1") ||
+		strings.HasPrefix(o, "https://127.0.0.1") ||
+		strings.HasPrefix(o, "capacitor://")
+}
+
+func isLoopbackRemote(remoteAddr string) bool {
+	host, _, err := net.SplitHostPort(remoteAddr)
+	if err != nil {
+		host = remoteAddr
+	}
+	host = strings.Trim(host, "[]")
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func extractBearer(authHeader string) string {
+	parts := strings.Fields(strings.TrimSpace(authHeader))
+	if len(parts) == 2 && strings.EqualFold(parts[0], "Bearer") {
+		return parts[1]
+	}
+	return ""
+}
+
+func parsePort(listenAddr string, fallback int) int {
+	_, portStr, err := net.SplitHostPort(listenAddr)
+	if err != nil {
+		return fallback
+	}
+	if p, err := strconv.Atoi(portStr); err == nil && p > 0 {
+		return p
+	}
+	return fallback
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if s := strings.TrimSpace(v); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+func writeJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func writeError(w http.ResponseWriter, status int, message string) {
+	writeJSON(w, status, map[string]any{
+		"error":  message,
+		"status": status,
+	})
+}

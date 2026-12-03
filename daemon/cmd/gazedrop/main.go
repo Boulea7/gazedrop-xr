@@ -1,0 +1,606 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/Boulea7/gazedrop-xr/daemon/internal/capsule"
+	"github.com/Boulea7/gazedrop-xr/daemon/internal/mcp"
+	"github.com/Boulea7/gazedrop-xr/daemon/internal/model"
+	"github.com/Boulea7/gazedrop-xr/daemon/internal/server"
+	"github.com/gorilla/websocket"
+)
+
+func main() {
+	if len(os.Args) < 2 {
+		printUsage()
+		os.Exit(1)
+	}
+
+	cmd := os.Args[1]
+	args := os.Args[2:]
+
+	var err error
+	switch cmd {
+	case "status":
+		err = runStatus(args)
+	case "peers":
+		err = runPeers(args)
+	case "lock":
+		err = runLock(args)
+	case "send":
+		err = runSend(args)
+	case "pack":
+		err = runPack(args)
+	case "beam-context":
+		err = runBeamContext(args)
+	case "inbox":
+		err = runInbox(args)
+	case "approve":
+		err = runApprove(args)
+	case "reject":
+		err = runReject(args)
+	case "watch":
+		err = runWatch(args)
+	case "scan":
+		err = runScan(args)
+	case "mcp":
+		err = runMCP(args)
+	case "version", "--version", "-v":
+		fmt.Printf("gazedrop %s (protocol v%s)\n", server.Version, model.ProtocolVersion)
+		return
+	case "help", "--help", "-h":
+		printUsage()
+		return
+	default:
+		fmt.Fprintf(os.Stderr, "unknown subcommand %q\n\n", cmd)
+		printUsage()
+		os.Exit(1)
+	}
+
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+func printUsage() {
+	fmt.Println(`gazedrop — Kiroshi Gaze-Lock LAN AirDrop & Trisolaran Agent Context Telepathy CLI
+
+Usage:
+  gazedrop status [--daemon-url URL]
+  gazedrop peers [--daemon-url URL] [--json]
+  gazedrop lock [--to PEER_ID | --url TARGET_URL]
+  gazedrop send [FILE] --to PEER_ID|--url TARGET_URL [--clipboard] [--text STR] [--require-consent]
+  gazedrop pack [--cwd DIR] [--summary TEXT] [--intent TEXT] [--agent NAME] [--excerpts] [--out FILE.agctx.json]
+  gazedrop beam-context --to PEER_ID|--url TARGET_URL [--cwd DIR | --capsule FILE] [--summary TEXT] [--intent TEXT] [--agent NAME]
+  gazedrop inbox [--pending] [--json]
+  gazedrop approve <ITEM_ID> [--dispatch] [--agent NAME]
+  gazedrop reject <ITEM_ID> [--reason TEXT]
+  gazedrop scan <IMAGE_PATH> [--hint TEXT] [--locale zh-CN|en] [--json]
+  gazedrop watch [--daemon-url URL]
+  gazedrop mcp [--daemon-url URL]
+  gazedrop version`)
+}
+
+func parseFlagsFlexible(fs *flag.FlagSet, args []string) error {
+	var flagsPart []string
+	var posPart []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			posPart = append(posPart, args[i+1:]...)
+			break
+		}
+		if strings.HasPrefix(a, "-") && len(a) > 1 {
+			flagsPart = append(flagsPart, a)
+			// If flag has no '=' and is not a boolean flag, consume its value argument too.
+			if !strings.Contains(a, "=") {
+				name := strings.TrimLeft(a, "-")
+				if fl := fs.Lookup(name); fl != nil {
+					if bf, ok := fl.Value.(interface{ IsBoolFlag() bool }); !ok || !bf.IsBoolFlag() {
+						if i+1 < len(args) {
+							i++
+							flagsPart = append(flagsPart, args[i])
+						}
+					}
+				}
+			}
+			continue
+		}
+		posPart = append(posPart, a)
+	}
+	return fs.Parse(append(flagsPart, posPart...))
+}
+
+func defaultDaemonURL() string {
+	if v := strings.TrimSpace(os.Getenv("GAZEDROP_URL")); v != "" {
+		return strings.TrimRight(v, "/")
+	}
+	return fmt.Sprintf("http://127.0.0.1:%d", model.DefaultPort)
+}
+
+func doAPI(method, baseURL, path string, payload any) ([]byte, error) {
+	var body io.Reader
+	if payload != nil {
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			return nil, err
+		}
+		body = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequest(method, strings.TrimRight(baseURL, "/")+path, body)
+	if err != nil {
+		return nil, err
+	}
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if tok := strings.TrimSpace(os.Getenv("GAZEDROP_CONTROL_TOKEN")); tok != "" {
+		req.Header.Set("X-GazeDrop-Control-Token", tok)
+	}
+	client := &http.Client{Timeout: 60 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("cannot reach gazedropd at %s: %w", baseURL, err)
+	}
+	defer resp.Body.Close()
+	data, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("daemon returned %d: %s", resp.StatusCode, strings.TrimSpace(string(data)))
+	}
+	return data, nil
+}
+
+func runStatus(args []string) error {
+	fs := flag.NewFlagSet("status", flag.ExitOnError)
+	daemonURL := fs.String("daemon-url", defaultDaemonURL(), "Local gazedropd base URL")
+	asJSON := fs.Bool("json", false, "Output raw JSON")
+	_ = parseFlagsFlexible(fs, args)
+
+	raw, err := doAPI(http.MethodGet, *daemonURL, "/api/v1/health", nil)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		fmt.Println(string(raw))
+		return nil
+	}
+	var h model.HealthResponse
+	if err := json.Unmarshal(raw, &h); err != nil {
+		return err
+	}
+	fmt.Printf("GazeDrop XR Daemon (%s v%s)\n", h.Service, h.Version)
+	fmt.Printf("  Node:    %s (%s, %s)\n", h.DisplayName, h.PeerID, h.DeviceKind)
+	fmt.Printf("  Port:    :%d  |  Peers: %d  |  Pending Inbox: %d  |  Uptime: %ds\n",
+		h.Port, h.PeerCount, h.PendingInbox, h.UptimeSeconds)
+	return nil
+}
+
+func runPeers(args []string) error {
+	fs := flag.NewFlagSet("peers", flag.ExitOnError)
+	daemonURL := fs.String("daemon-url", defaultDaemonURL(), "Local gazedropd base URL")
+	asJSON := fs.Bool("json", false, "Output raw JSON")
+	_ = parseFlagsFlexible(fs, args)
+
+	raw, err := doAPI(http.MethodGet, *daemonURL, "/api/v1/peers", nil)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		fmt.Println(string(raw))
+		return nil
+	}
+	var resp model.PeersResponse
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return err
+	}
+	fmt.Printf("SELF: %s [%s] (%s) %v\n", resp.Self.DisplayName, resp.Self.DeviceKind, resp.Self.PeerID, resp.Self.Addresses)
+	if len(resp.Self.ActiveAgents) > 0 {
+		var badges []string
+		for _, a := range resp.Self.ActiveAgents {
+			b := a.DisplayName
+			if a.RepoName != "" {
+				b += fmt.Sprintf("(%s:%s)", a.RepoName, a.Branch)
+			}
+			badges = append(badges, b)
+		}
+		fmt.Printf("  Active Agents: %s\n", strings.Join(badges, ", "))
+	}
+	fmt.Printf("\nLAN PEERS (%d):\n", len(resp.Peers))
+	if len(resp.Peers) == 0 {
+		fmt.Println("  (no other LAN peers discovered yet)")
+	}
+	for _, p := range resp.Peers {
+		fmt.Printf("  - %s [%s] id=%s addr=%v:%d\n", p.DisplayName, p.DeviceKind, p.PeerID, p.Addresses, p.Port)
+	}
+	if len(resp.Sessions) > 0 {
+		fmt.Printf("\nGAZE-LOCK SESSIONS (%d):\n", len(resp.Sessions))
+		for _, s := range resp.Sessions {
+			fmt.Printf("  - %s peer=%s sigil=[%s] status=%s expires=%s\n", s.SessionID, s.PeerName, s.Sigil, s.Status, s.ExpiresAt)
+		}
+	}
+	return nil
+}
+
+func runLock(args []string) error {
+	fs := flag.NewFlagSet("lock", flag.ExitOnError)
+	daemonURL := fs.String("daemon-url", defaultDaemonURL(), "Local gazedropd base URL")
+	peerID := fs.String("to", "", "Target peer_id")
+	targetURL := fs.String("url", "", "Target peer HTTP URL")
+	ttl := fs.Int("ttl", 300, "Session TTL in seconds")
+	asJSON := fs.Bool("json", false, "Output raw JSON")
+	_ = parseFlagsFlexible(fs, args)
+
+	if *peerID == "" && *targetURL == "" && fs.NArg() > 0 {
+		arg := fs.Arg(0)
+		if strings.HasPrefix(arg, "http://") || strings.HasPrefix(arg, "https://") {
+			*targetURL = arg
+		} else {
+			*peerID = arg
+		}
+	}
+	if *peerID == "" && *targetURL == "" {
+		return errors.New("specify --to <peer_id> or --url <http://host:port>")
+	}
+
+	raw, err := doAPI(http.MethodPost, *daemonURL, "/api/v1/gaze/lock", map[string]any{
+		"peer_id":      *peerID,
+		"target_url":   *targetURL,
+		"ttl_seconds":  *ttl,
+		"auto_confirm": true,
+	})
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		fmt.Println(string(raw))
+		return nil
+	}
+	var sess model.GazeSession
+	if err := json.Unmarshal(raw, &sess); err != nil {
+		return err
+	}
+	fmt.Printf("GAZE-LOCK ESTABLISHED\n  Session: %s\n  Peer:    %s (%s)\n  Sigil:   %s  [%s]\n  Expires: %s\n",
+		sess.SessionID, sess.PeerName, sess.PeerID, sess.Sigil, sess.SigilFingerprint, sess.ExpiresAt)
+	return nil
+}
+
+func runSend(args []string) error {
+	fs := flag.NewFlagSet("send", flag.ExitOnError)
+	daemonURL := fs.String("daemon-url", defaultDaemonURL(), "Local gazedropd base URL")
+	peerID := fs.String("to", "", "Target peer_id")
+	targetURL := fs.String("url", "", "Target peer HTTP URL")
+	clipboard := fs.Bool("clipboard", false, "Beam current local clipboard")
+	text := fs.String("text", "", "Beam inline text payload")
+	filename := fs.String("filename", "", "Override filename")
+	requireConsent := fs.Bool("require-consent", false, "Ask receiver consent before saving")
+	asJSON := fs.Bool("json", false, "Output raw JSON")
+	_ = parseFlagsFlexible(fs, args)
+
+	if *peerID == "" && *targetURL == "" {
+		return errors.New("specify --to <peer_id> or --url <http://host:port>")
+	}
+
+	if *clipboard {
+		raw, err := doAPI(http.MethodPost, *daemonURL, "/api/v1/beam/clipboard", map[string]any{
+			"peer_id":         *peerID,
+			"target_url":      *targetURL,
+			"text":            *text,
+			"filename":        *filename,
+			"require_consent": *requireConsent,
+		})
+		if err != nil {
+			return err
+		}
+		fmt.Println(string(raw))
+		return nil
+	}
+
+	var filePath string
+	if fs.NArg() > 0 {
+		filePath = fs.Arg(0)
+	}
+	if filePath == "" && *text == "" {
+		return errors.New("provide a file path, --text, or --clipboard")
+	}
+	payload := map[string]any{
+		"peer_id":         *peerID,
+		"target_url":      *targetURL,
+		"file_path":       filePath,
+		"text_content":    *text,
+		"filename":        *filename,
+		"require_consent": *requireConsent,
+	}
+	raw, err := doAPI(http.MethodPost, *daemonURL, "/api/v1/beam/file", payload)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		fmt.Println(string(raw))
+		return nil
+	}
+	var rec model.TransferRecord
+	if err := json.Unmarshal(raw, &rec); err != nil {
+		return err
+	}
+	fmt.Printf("BEAM COMPLETE [%s]\n  File:   %s (%d bytes)\n  Peer:   %s  Sigil: %s\n  SHA256: %s (verified=%v)\n",
+		rec.Status, rec.Filename, rec.TotalBytes, rec.PeerName, rec.Sigil, rec.SHA256, rec.SHA256Verified)
+	return nil
+}
+
+func runPack(args []string) error {
+	fs := flag.NewFlagSet("pack", flag.ExitOnError)
+	cwd := fs.String("cwd", ".", "Workspace directory to pack")
+	summary := fs.String("summary", "", "Optional context summary")
+	intent := fs.String("intent", "", "Prompt intent for receiver's AI Agent")
+	agent := fs.String("agent", "", "Preferred target agent (claude-code|codex|antigravity|persona|buffin)")
+	excerpts := fs.Bool("excerpts", false, "Include redacted excerpts of key files")
+	outFile := fs.String("out", "", "Write .agctx.json to file instead of stdout")
+	_ = parseFlagsFlexible(fs, args)
+
+	hostname, _ := os.Hostname()
+	cap, err := capsule.PackWorkspace(context.Background(), capsule.PackOptions{
+		CWD: *cwd,
+		Sender: model.CapsuleSender{
+			PeerID:      "local-cli",
+			DisplayName: strings.TrimSuffix(hostname, ".local"),
+		},
+		Summary:         *summary,
+		PromptIntent:    *intent,
+		TargetAgent:     *agent,
+		IncludeExcerpts: *excerpts,
+	})
+	if err != nil {
+		return err
+	}
+
+	raw, err := json.MarshalIndent(cap, "", "  ")
+	if err != nil {
+		return err
+	}
+	raw = append(raw, '\n')
+	if strings.TrimSpace(*outFile) != "" {
+		if err := os.WriteFile(*outFile, raw, 0o600); err != nil {
+			return err
+		}
+		fmt.Printf("Packed Context Capsule -> %s (repo=%s branch=%s key_files=%d redactions=%d)\n",
+			*outFile, cap.RepoName, cap.Branch, len(cap.KeyFiles), cap.Redactions)
+		return nil
+	}
+	_, err = os.Stdout.Write(raw)
+	return err
+}
+
+func runBeamContext(args []string) error {
+	fs := flag.NewFlagSet("beam-context", flag.ExitOnError)
+	daemonURL := fs.String("daemon-url", defaultDaemonURL(), "Local gazedropd base URL")
+	peerID := fs.String("to", "", "Target peer_id")
+	targetURL := fs.String("url", "", "Target peer HTTP URL")
+	cwd := fs.String("cwd", "", "Workspace directory to pack & beam")
+	capsuleFile := fs.String("capsule", "", "Existing .agctx.json file to beam")
+	summary := fs.String("summary", "", "Context summary")
+	intent := fs.String("intent", "", "Prompt intent for receiver's AI Agent")
+	agent := fs.String("agent", "", "Preferred target agent")
+	excerpts := fs.Bool("excerpts", false, "Include redacted file excerpts")
+	_ = parseFlagsFlexible(fs, args)
+
+	if *peerID == "" && *targetURL == "" {
+		return errors.New("specify --to <peer_id> or --url <http://host:port>")
+	}
+
+	payload := map[string]any{
+		"peer_id":          *peerID,
+		"target_url":       *targetURL,
+		"cwd":              *cwd,
+		"summary":          *summary,
+		"prompt_intent":    *intent,
+		"target_agent":     *agent,
+		"include_excerpts": *excerpts,
+	}
+	if *capsuleFile != "" {
+		b, err := os.ReadFile(*capsuleFile)
+		if err != nil {
+			return err
+		}
+		var cap model.ContextCapsule
+		if err := json.Unmarshal(b, &cap); err != nil {
+			return fmt.Errorf("invalid capsule JSON: %w", err)
+		}
+		payload["capsule"] = cap
+	} else if *cwd == "" && *summary == "" && *intent == "" {
+		wd, _ := os.Getwd()
+		payload["cwd"] = wd
+	}
+
+	raw, err := doAPI(http.MethodPost, *daemonURL, "/api/v1/beam/capsule", payload)
+	if err != nil {
+		return err
+	}
+	fmt.Println(string(raw))
+	return nil
+}
+
+func runInbox(args []string) error {
+	fs := flag.NewFlagSet("inbox", flag.ExitOnError)
+	daemonURL := fs.String("daemon-url", defaultDaemonURL(), "Local gazedropd base URL")
+	pendingOnly := fs.Bool("pending", false, "Show only items awaiting receiver consent")
+	asJSON := fs.Bool("json", false, "Output raw JSON")
+	_ = parseFlagsFlexible(fs, args)
+
+	path := "/api/v1/inbox"
+	if *pendingOnly {
+		path += "?status=pending_approval"
+	}
+	raw, err := doAPI(http.MethodGet, *daemonURL, path, nil)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		fmt.Println(string(raw))
+		return nil
+	}
+	var resp struct {
+		Items        []model.InboxItem `json:"items"`
+		PendingCount int               `json:"pending_count"`
+	}
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return err
+	}
+	fmt.Printf("INBOX (%d items, %d pending approval):\n", len(resp.Items), resp.PendingCount)
+	for _, it := range resp.Items {
+		title := it.Kind
+		if it.Capsule != nil {
+			title = fmt.Sprintf("%s (%s): %s", it.Capsule.RepoName, it.Capsule.Branch, it.Capsule.PromptIntent)
+		} else if it.Transfer != nil {
+			title = it.Transfer.Filename
+		}
+		fmt.Printf("  - %s [%s] from=%s sigil=[%s] %s\n", it.ID, it.Status, it.Sender.DisplayName, it.Sigil, title)
+	}
+	return nil
+}
+
+func runApprove(args []string) error {
+	fs := flag.NewFlagSet("approve", flag.ExitOnError)
+	daemonURL := fs.String("daemon-url", defaultDaemonURL(), "Local gazedropd base URL")
+	dispatch := fs.Bool("dispatch", false, "Dispatch approved capsule to local AI Agent")
+	agent := fs.String("agent", "", "Target local AI Agent (claude-code|codex|antigravity|persona|buffin|auto)")
+	_ = parseFlagsFlexible(fs, args)
+
+	if fs.NArg() < 1 {
+		return errors.New("usage: gazedrop approve <ITEM_ID> [--dispatch] [--agent NAME]")
+	}
+	id := fs.Arg(0)
+	action := "save"
+	if *dispatch {
+		action = "dispatch"
+	}
+	raw, err := doAPI(http.MethodPost, *daemonURL, "/api/v1/inbox/"+url.PathEscape(id)+"/approve", map[string]any{
+		"action":       action,
+		"target_agent": *agent,
+	})
+	if err != nil {
+		return err
+	}
+	fmt.Println(string(raw))
+	return nil
+}
+
+func runReject(args []string) error {
+	fs := flag.NewFlagSet("reject", flag.ExitOnError)
+	daemonURL := fs.String("daemon-url", defaultDaemonURL(), "Local gazedropd base URL")
+	reason := fs.String("reason", "", "Optional rejection reason")
+	_ = parseFlagsFlexible(fs, args)
+
+	if fs.NArg() < 1 {
+		return errors.New("usage: gazedrop reject <ITEM_ID> [--reason TEXT]")
+	}
+	id := fs.Arg(0)
+	raw, err := doAPI(http.MethodPost, *daemonURL, "/api/v1/inbox/"+url.PathEscape(id)+"/reject", map[string]any{
+		"reason": *reason,
+	})
+	if err != nil {
+		return err
+	}
+	fmt.Println(string(raw))
+	return nil
+}
+
+func runWatch(args []string) error {
+	fs := flag.NewFlagSet("watch", flag.ExitOnError)
+	daemonURL := fs.String("daemon-url", defaultDaemonURL(), "Local gazedropd base URL")
+	_ = parseFlagsFlexible(fs, args)
+
+	wsURL := strings.Replace(*daemonURL, "https://", "wss://", 1)
+	wsURL = strings.Replace(wsURL, "http://", "ws://", 1)
+	wsURL = strings.TrimRight(wsURL, "/") + "/ws"
+
+	hdr := http.Header{}
+	if tok := strings.TrimSpace(os.Getenv("GAZEDROP_CONTROL_TOKEN")); tok != "" {
+		hdr.Set("X-GazeDrop-Control-Token", tok)
+	}
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, hdr)
+	if err != nil {
+		return fmt.Errorf("connect WS %s: %w", wsURL, err)
+	}
+	defer conn.Close()
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	go func() {
+		<-ctx.Done()
+		_ = conn.Close()
+	}()
+
+	for {
+		_, msg, err := conn.ReadMessage()
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			return err
+		}
+		fmt.Println(string(msg))
+	}
+}
+
+func runScan(args []string) error {
+	fs := flag.NewFlagSet("scan", flag.ExitOnError)
+	daemonURL := fs.String("daemon-url", defaultDaemonURL(), "Local gazedropd base URL")
+	hint := fs.String("hint", "", "Optional focus hint for the scanned object")
+	locale := fs.String("locale", "zh-CN", "Output locale (zh-CN or en)")
+	asJSON := fs.Bool("json", false, "Output raw JSON")
+	_ = parseFlagsFlexible(fs, args)
+
+	if fs.NArg() < 1 {
+		return errors.New("usage: gazedrop scan <IMAGE_PATH> [--hint TEXT] [--locale zh-CN|en]")
+	}
+	raw, err := doAPI(http.MethodPost, *daemonURL, "/api/v1/scan/analyze", model.KiroshiScanRequest{
+		ImagePath: fs.Arg(0),
+		Hint:      *hint,
+		Locale:    *locale,
+	})
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		fmt.Println(string(raw))
+		return nil
+	}
+	var res model.KiroshiScanResult
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return err
+	}
+	fmt.Printf("KIROSHI SCAN [%s] (%s · %.0f%%)\n", res.EntityName, res.AnalyzerBackend, res.Confidence*100)
+	fmt.Printf("  Category: %s\n", res.Category)
+	fmt.Printf("  Summary:  %s\n", res.Summary)
+	for _, sp := range res.Specs {
+		fmt.Printf("  - %s: %s\n", sp.Label, sp.Value)
+	}
+	return nil
+}
+
+func runMCP(args []string) error {
+	fs := flag.NewFlagSet("mcp", flag.ExitOnError)
+	daemonURL := fs.String("daemon-url", defaultDaemonURL(), "Local gazedropd base URL")
+	controlToken := fs.String("control-token", os.Getenv("GAZEDROP_CONTROL_TOKEN"), "Optional control token")
+	_ = parseFlagsFlexible(fs, args)
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	srv := mcp.NewServer(*daemonURL, *controlToken, nil)
+	return srv.ServeStdio(ctx, os.Stdin, os.Stdout)
+}

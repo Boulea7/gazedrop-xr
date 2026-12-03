@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+BIN="${ROOT_DIR}/daemon/bin/gazedropd"
+LISTEN="${GAZEDROP_LISTEN:-:9499}"
+LOG_DIR="${HOME}/Library/Logs/gazedrop-xr"
+LOG_FILE="${LOG_DIR}/gazedropd.log"
+
+# Allow --listen <addr> or --listen=<addr> passed in "$@" to override GAZEDROP_LISTEN for health checks.
+HAS_LISTEN_ARG=0
+PREV_IS_LISTEN=0
+for arg in "$@"; do
+  if [[ "${PREV_IS_LISTEN}" == "1" ]]; then
+    LISTEN="${arg}"
+    PREV_IS_LISTEN=0
+    continue
+  fi
+  case "${arg}" in
+    --listen|-listen)
+      HAS_LISTEN_ARG=1
+      PREV_IS_LISTEN=1
+      ;;
+    --listen=*|-listen=*)
+      HAS_LISTEN_ARG=1
+      LISTEN="${arg#*=}"
+      ;;
+  esac
+done
+
+PORT="${LISTEN##*:}"
+if [[ -z "${PORT}" || ! "${PORT}" =~ ^[0-9]+$ ]]; then
+  PORT="9499"
+fi
+HEALTH_URL="http://127.0.0.1:${PORT}/api/v1/health"
+
+if [[ ! -x "${BIN}" ]]; then
+  echo "Building gazedropd..."
+  (cd "${ROOT_DIR}/daemon" && mkdir -p bin && go build -trimpath -ldflags="-s -w" -o bin/gazedropd ./cmd/gazedropd)
+fi
+
+if curl -sf "${HEALTH_URL}" >/dev/null 2>&1; then
+  echo "gazedropd is already running on ${HEALTH_URL%/api/v1/health}"
+  curl -s "${HEALTH_URL}"
+  echo
+  exit 0
+fi
+
+mkdir -p "${LOG_DIR}"
+CMD_ARGS=()
+if [[ "${HAS_LISTEN_ARG}" == "0" ]]; then
+  CMD_ARGS+=(--listen "${LISTEN}")
+fi
+nohup "${BIN}" "${CMD_ARGS[@]}" "$@" </dev/null >"${LOG_FILE}" 2>&1 &
+PID=$!
+
+for _ in $(seq 1 20); do
+  if curl -sf "${HEALTH_URL}" >/dev/null 2>&1; then
+    echo "gazedropd started (PID ${PID}, health: ${HEALTH_URL}, log: ${LOG_FILE})"
+    curl -s "${HEALTH_URL}"
+    echo
+    exit 0
+  fi
+  sleep 0.25
+done
+
+echo "gazedropd failed to become healthy at ${HEALTH_URL} within 5s; tail of ${LOG_FILE}:" >&2
+tail -n 30 "${LOG_FILE}" >&2 || true
+exit 1

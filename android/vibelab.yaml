@@ -1,0 +1,67 @@
+# PICO Vibe Lab / PICO Store publishing configuration for GazeDrop XR on PICO Space Pro.
+# Validate and publish with `pico-release-cli` (or `pico-cli tool exec pico-release`).
+
+app:
+  name: GazeDrop XR
+  slogan: Kiroshi Look-to-Lock LAN AirDrop, Optical Object Scanner & Trisolaran AI Agent Context Telepathy for PICO Space Pro.
+  description: >-
+    GazeDrop XR turns PICO Space Pro into a Cyberpunk Kiroshi Optics and Trisolaran Sophon
+    peer-to-peer beaming deck. Auto-discover nearby Macs and Space Pro headsets via Android
+    NsdManager (_gazedrop._tcp.) and companion gazedropd (:9499), lock peers with a 1.0s
+    gaze-dwell Kiroshi Lock Ring backed by real RFC 7748 X25519 ECDH and a mutual 4-Symbol
+    Cyber-Sigil, pinch-drag local files, headset screenshots, clipboard snippets, Kiroshi
+    optical scan dossiers, or secret-redacted AI Agent Context Capsules (.agctx.json) along
+    an animated AGSL Sophon data-stream arc, and approve incoming handoffs on a true +40dp Z
+    Floating Holographic Consent Gate before saving or dispatching to Claude Code, Codex,
+    Antigravity, Persona, or Buffin.
+  tags:
+    - vibelab_server_vibe_app_tag_productivity
+    - vibelab_server_vibe_app_tag_utilities
+  category: application
+  icon: app/src/main/res/mipmap-xxxhdpi/ic_spatial_launcher.png
+  videos: []
+
+version:
+  name: V0.1.0
+  notes: >-
+    GazeDrop XR V0.1.0 flagship spatial release for PICO OS 6 Spatial Compose 6.3.4:
+    - Kiroshi / Sophon LAN Peer Radar (1240x760dp) with real NsdManager (_gazedrop._tcp.) and companion gazedropd (:9499) discovery plus active AI Agent session badges
+    - Real RFC 7748 X25519 ECDH Look-to-Lock with 1.0s AGSL Kiroshi Lock Ring and mutual 4-Symbol Cyber-Sigil verification
+    - Pinch-drag & 1-tap beaming of real headset screenshots, SAF local files, clipboard snippets, and live Mac workspace Agent Context Capsules (.agctx.json) with SHA-256 verified receipts
+    - Floating +40dp Z Holographic Consent Gate (Modifier.zOffset) with explicit Save, Dispatch to My Agent, and Reject controls
+    - Kiroshi Optical Object Background Scanner (/api/v1/scan/analyze), detached GazeDropCapsuleWindow multi-window inspector, Full Space GazeDropSophonStage MR Stage, NetSight MR deep-link handoff (gazedrop://beam), and complete Simplified Chinese (zh-CN) & English i18n
+
+build:
+  repo_url: https://github.com/Boulea7/gazedrop-xr
+  repo_visibility: public
+  tech_stack: android_spatial
+  ai_tool: Antigravity
+  ai_model: gemini-4-neon-xhigh
+  working_dir: "."
+  command: "./gradlew assembleRelease"
+  apk_path: "app/build/outputs/apk/release/app-release.apk"
+  abi:
+    - "arm64-v8a"
+  min_sdk: 32
+  compile_sdk: 35
+  target_sdk: 35
+  page_size_kb: 16
+  features:
+    - hand_tracking
+    - eye_tracking
+    - mixed_reality
+    - controller_support
+  teammates: []
+
+spatial:
+  sdk: "com.pico.spatial:bom:6.3.4"
+  containers:
+    - id: "GazeDropRadarDeck"
+      form: "planar"
+    - id: "GazeDropCapsuleWindow"
+      form: "planar"
+    - id: "GazeDropSophonStage"
+      form: "stage"
+      style: "mixed"
+  icon_spec: "PXRC-Package-R1001"
+  experimental_api: true
