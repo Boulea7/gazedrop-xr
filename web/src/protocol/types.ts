@@ -85,6 +85,7 @@ export interface TransferRecord {
 
 export interface InboxItem {
   id: string
+  reject_only?: boolean
   kind: 'capsule' | 'file' | 'clipboard' | string
   status: 'pending_approval' | 'saved' | 'dispatched' | 'rejected' | string
   session_id?: string

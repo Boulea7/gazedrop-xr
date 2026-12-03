@@ -2,7 +2,6 @@ package dev.gazedrop.xr.ui
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -41,6 +40,7 @@ import dev.gazedrop.xr.model.GazeDropUiState
 import dev.gazedrop.xr.model.PickedLocalFile
 import dev.gazedrop.xr.platform.loadPickedPreview
 import dev.gazedrop.xr.ui.theme.GazeDropPalette as Colors
+import dev.gazedrop.xr.ui.theme.glassSurface
 
 @Composable
 internal fun Glyph(id: Int, size: Dp = 24.dp, tint: Color = Colors.Ink, description: String? = null) {
@@ -73,12 +73,11 @@ internal fun FileSelection(
 ) {
     val shape = RoundedCornerShape(18.dp)
     if (file == null) {
-        Column(Modifier.fillMaxWidth().heightIn(min = 168.dp).clip(shape)
-            .background(Colors.Inset).border(1.dp, Colors.Line, shape)
+        Column(Modifier.fillMaxWidth().heightIn(min = 168.dp).glassSurface(shape, Colors.Well)
             .clickable(enabled = enabled, role = Role.Button, onClick = choose).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
             horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(Modifier.size(52.dp).clip(RoundedCornerShape(15.dp)).background(Colors.Paper),
+            Box(Modifier.size(52.dp).glassSurface(RoundedCornerShape(15.dp), lift = 2.dp),
                 contentAlignment = Alignment.Center) {
                 Glyph(R.drawable.gd_upload_cloud, 30.dp, Colors.Accent)
             }
@@ -87,20 +86,20 @@ internal fun FileSelection(
         }
         return
     }
-    Column(Modifier.fillMaxWidth().clip(shape).border(1.dp, Colors.Line, shape)) {
+    Column(Modifier.fillMaxWidth().glassSurface(shape, lift = 3.dp).padding(8.dp)) {
         if (file.mimeType.startsWith("image/")) key(file.uri) {
             val context = LocalContext.current
             val preview by produceState<android.graphics.Bitmap?>(null, file.uri) {
                 value = loadPickedPreview(context, file, 800)
             }
             preview?.let {
-                Box(Modifier.fillMaxWidth().height(148.dp).background(Colors.Inset), contentAlignment = Alignment.Center) {
+                Box(Modifier.fillMaxWidth().height(158.dp).clip(RoundedCornerShape(12.dp)).background(Colors.Well), contentAlignment = Alignment.Center) {
                     Image(bitmap = it.asImageBitmap(), contentDescription = locale.text("所选图片预览", "Selected image preview"),
-                        modifier = Modifier.fillMaxWidth().height(148.dp).padding(6.dp), contentScale = ContentScale.Fit)
+                        modifier = Modifier.fillMaxWidth().height(158.dp).padding(5.dp), contentScale = ContentScale.Fit)
                 }
             }
         }
-        Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically,
+        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             FileGlyph(file.displayName, file.mimeType)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -111,7 +110,7 @@ internal fun FileSelection(
                     file.sizeBytes.takeIf { it >= 0 }?.let(::formatByteSize)).joinToString(" · ")
                 if (metadata.isNotEmpty()) DetailText(metadata)
             }
-            FileAction(locale.text("更换", "Change"), choose, enabled = enabled)
+            FileAction(locale.text("更换", "Change"), choose, enabled = enabled, icon = R.drawable.gd_refresh_cw)
         }
     }
 }
@@ -121,7 +120,7 @@ internal fun DeliveryProgress(state: GazeDropUiState) {
     val arc = state.beamArc
     if (!arc.active && !arc.verifiedReceipt) return
     val locale = state.locale
-    val record = state.transfers.firstOrNull { it.direction == "send" && it.peerId == arc.targetPeerId && it.filename == arc.payloadLabel }
+    val record = state.currentOutgoingReceipt
     val decided = record?.status in setOf("saved", "completed", "rejected")
     val percentage = (arc.progress * 100).toInt().coerceIn(0, 100)
     val steps = listOf(

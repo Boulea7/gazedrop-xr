@@ -246,6 +246,7 @@ data class BeamArcState(
     val totalBytes: Long = 0L,
     val completedSha256: String = "",
     val verifiedReceipt: Boolean = false,
+    val receiptId: String? = null,
     val errorMessage: String? = null,
 )
 
@@ -328,6 +329,11 @@ data class GazeDropUiState(
 
     val activeSessionForSelected: GazeSession?
         get() = selectedPeer?.let { sessions[it.peer.peerId] }
+
+    val currentOutgoingReceipt: TransferRecord?
+        get() = beamArc.receiptId?.takeIf { beamArc.verifiedReceipt && !beamArc.active }?.let { id ->
+            transfers.firstOrNull { it.transferId == id && it.direction == "send" && it.peerId == beamArc.targetPeerId }
+        }
 
     val pendingConsentItems: List<InboxItem>
         get() = inbox.filter { it.status == "pending_approval" }

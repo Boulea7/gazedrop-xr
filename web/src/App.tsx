@@ -83,25 +83,26 @@ export function App({ client = localClient }: { client?: GazeDropDaemonClient })
   }, [locale])
 
   useEffect(() => {
-    if (!selection) return
+    // Pairing limits when an upload can start. An upload in flight and its receipt have their own lifetime.
+    if (!selection || sending || receipt) return
     const expire = () => {
+      if (sendingBusy.current) return
       setSelection(null)
       setConfirmed(false)
       setFile(null)
-      setReceipt(null)
       setError('errSession')
     }
     const known = snapshot.sessions.some((session) =>
       session.session_id === selection.session_id && session.peer_id === selection.peer_id &&
       session.sigil === selection.sigil && usableSession(session))
     if (!known || !selectedPeer || !online) {
-      if (!sending) expire()
+      expire()
       return
     }
     if (!selection.expires_at) return
     const timer = window.setTimeout(expire, Math.max(0, Date.parse(selection.expires_at) - Date.now()))
     return () => window.clearTimeout(timer)
-  }, [selection, snapshot.sessions, selectedPeer, online, sending])
+  }, [selection, snapshot.sessions, selectedPeer, online, sending, receipt])
 
   function clearSelection() {
     setConfirmed(false)
@@ -134,6 +135,11 @@ export function App({ client = localClient }: { client?: GazeDropDaemonClient })
 
   async function unpair() {
     if (!selection || sendingBusy.current || pairingBusy.current) return
+    if (!usableSession(selection)) {
+      clearSelection()
+      setError(null)
+      return
+    }
     pairingBusy.current = true
     setPairing(selection.peer_id)
     setError(null)
@@ -190,7 +196,7 @@ export function App({ client = localClient }: { client?: GazeDropDaemonClient })
 
   async function decide(item: InboxItem, save: boolean) {
     if (!online || decisionBusy.current || item.status !== 'pending_approval') return
-    if (save && (!item.sigil?.trim() || !item.session_id)) return
+    if (save && (item.reject_only || !item.sigil?.trim() || !item.session_id)) return
     decisionBusy.current = true
     setError(null)
     setInboxResult(null)
@@ -202,7 +208,7 @@ export function App({ client = localClient }: { client?: GazeDropDaemonClient })
         return
       }
       acceptEvent({ type: 'inbox.decided', payload: updated })
-      setInboxResult({ name: item.transfer?.filename ?? '', saved: save })
+      setInboxResult({ name: item.reject_only ? '' : item.transfer?.filename ?? '', saved: save })
     } catch {
       setError('errDecision')
     } finally {
@@ -212,7 +218,7 @@ export function App({ client = localClient }: { client?: GazeDropDaemonClient })
     }
   }
 
-  const title = tab === 'send' ? (selection && selectedPeer ? selectedPeer.display_name : c.nearby) : c[tab]
+  const title = tab === 'send' ? (selectedPeer?.display_name || selection?.peer_name || c.nearby) : c[tab]
   return (
     <div className="app">
       <header className="topbar">
@@ -265,18 +271,17 @@ export function App({ client = localClient }: { client?: GazeDropDaemonClient })
             </li>)}</ul>}
         </>}
 
-        {tab === 'send' && selection && selectedPeer && <>
+        {tab === 'send' && selection && <>
           <TransferSteps locale={locale}
             complete={latestReceipt ? (['saved', 'completed', 'approved'].includes(latestReceipt.status) ? 4 : 3) : file ? 2 : confirmed ? 1 : 0}
             waiting={latestReceipt?.status === 'pending_approval'}
             failed={error === 'errSend' || error === 'errReceipt' || latestReceipt?.status === 'failed' || latestReceipt?.status === 'rejected'} />
-          <p className="intro">{confirmed ? c.selectHint : c.compareHint}</p>
+          {!latestReceipt && <p className="intro">{confirmed ? c.selectHint : c.compareHint}</p>}
           {!confirmed ? <section className="pair-sheet">
             <h2>{c.compare}</h2><p className="sigil">{selection.sigil}</p>
             <div className="actions"><button type="button" className="primary" onClick={() => setConfirmed(true)}>{c.confirmed}</button>
               <button type="button" className="secondary" disabled={Boolean(pairing)} onClick={unpair}>{c.cancel}</button></div>
           </section> : <>
-            <div className="matched"><span>{c.code}</span><strong>{selection.sigil}</strong></div>
             {!latestReceipt && <FileDrop file={file} locale={locale} disabled={sending} onFile={chooseFile} />}
             {file && <div className="actions"><button className="primary" type="button" disabled={!online || sending} onClick={() => void sendFile()}>
               {sending ? c.sending : c.sendFile}
@@ -297,9 +302,12 @@ export function App({ client = localClient }: { client?: GazeDropDaemonClient })
 
         {tab === 'inbox' && <>
           {inboxResult && <p className="notice" role="status">{inboxResult.saved ? c.saved : c.rejected}{inboxResult.name && ' · ' + inboxResult.name}</p>}
-          {pending.length > 0 && <p className="intro">{c.inboxHint}</p>}
+          {pending.some((item) => !item.reject_only) && <p className="intro">{c.inboxHint}</p>}
           {pending.length === 0 ? <Empty title={c.noInbox} hint={c.noInboxHint} /> :
-            <ul className="list">{pending.map((item) => <li className="incoming" key={item.id}>
+            <ul className="list">{pending.map((item) => item.reject_only ? <li className="row" key={item.id}>
+              <div className="row-copy"><p>{c.legacyRequest}</p></div>
+              <button type="button" className="secondary" disabled={!online || Boolean(deciding)} onClick={() => void decide(item, false)}>{c.reject}</button>
+            </li> : <li className="incoming" key={item.id}>
               <div className="row"><FileGlyph type={item.transfer?.mime_type} /><div className="row-copy">
                 <strong>{item.transfer?.filename || (item.kind === 'capsule' ? c.contextFile : c.file)}</strong>
                 <p>{c.from} {item.sender?.display_name || c.none}{item.transfer && ' · ' + formatFileSize(item.transfer.total_bytes, locale)}</p>

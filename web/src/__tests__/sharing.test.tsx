@@ -85,6 +85,37 @@ describe('file sharing', () => {
     } finally { await page.close() }
   })
 
+  it('keeps the upload and its eventual receipt visible when pairing expires in flight', async () => {
+    vi.useFakeTimers()
+    const page = await view()
+    try {
+      vi.mocked(page.client.lockPeer).mockResolvedValue({ ...session, expires_at: new Date(Date.now() + 1000).toISOString() })
+      let finishUpload!: (value: TransferRecord) => void
+      vi.mocked(page.client.beamFile).mockImplementation(() => new Promise((resolve) => { finishUpload = resolve }))
+      vi.spyOn(page.client, 'getTransfer').mockResolvedValue({ ...receipt, status: 'completed' })
+      await page.click('配对')
+      await page.click('配对码一致')
+      const input = page.node.querySelector<HTMLInputElement>('input[type=file]')!
+      Object.defineProperty(input, 'files', { value: [new File(['hello'], 'hello.txt')] })
+      await act(async () => { input.dispatchEvent(new Event('change', { bubbles: true })) })
+      await page.click('发送文件')
+      await act(async () => { await vi.advanceTimersByTimeAsync(1001) })
+      expect(page.node.textContent).toContain('正在发送')
+      expect(page.node.querySelector('[role=alert]')).toBeNull()
+      await act(async () => { finishUpload(receipt) })
+      expect(page.node.textContent).toContain('等待对方确认')
+      await act(async () => { await vi.advanceTimersByTimeAsync(1200) })
+      expect(page.node.querySelector('.delivery')?.textContent).toContain('对方已接收')
+      await page.click('再发一个文件')
+      expect(page.node.textContent).toContain('请重新核对设备')
+      expect(page.node.querySelector('input[type=file]')).toBeNull()
+      expect(page.client.beamFile).toHaveBeenCalledTimes(1)
+    } finally {
+      await page.close()
+      vi.useRealTimers()
+    }
+  })
+
   it('refuses to send to a different device after pairing', async () => {
     const page = await view()
     try {
@@ -106,6 +137,26 @@ describe('file sharing', () => {
       await act(async () => { save[0].click() })
       expect(page.client.approveInbox).toHaveBeenCalledWith('request', 'save')
       expect(page.client.rejectInbox).not.toHaveBeenCalled()
+    } finally { await page.close() }
+  })
+
+  it('offers only an explicit decline for a legacy item without displaying its metadata', async () => {
+    const page = await view([{
+      id: 'legacy-request', kind: 'file', status: 'pending_approval', reject_only: true,
+      session_id: session.session_id, sigil: session.sigil, transfer: receipt,
+      sender: { peer_id: 'old-peer', display_name: 'Synthetic legacy sender', device_kind: 'mac' },
+    }])
+    try {
+      await page.click('收件箱1')
+      expect(page.node.textContent).toContain('旧版请求，需对方重新配对')
+      for (const hidden of ['Synthetic legacy sender', receipt.filename, session.sigil, '确认保存']) {
+        expect(page.node.textContent).not.toContain(hidden)
+      }
+      expect(page.client.rejectInbox).not.toHaveBeenCalled()
+      await page.click('拒绝')
+      expect(page.client.rejectInbox).toHaveBeenCalledWith('legacy-request')
+      expect(page.client.approveInbox).not.toHaveBeenCalled()
+      expect(page.node.textContent).not.toContain(receipt.filename)
     } finally { await page.close() }
   })
 })

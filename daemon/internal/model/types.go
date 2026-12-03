@@ -33,7 +33,7 @@ type IdentityCard struct {
 	Capabilities    []string      `json:"capabilities"`
 	ProtocolVersion string        `json:"protocol_version"`
 	LastSeen        string        `json:"last_seen"`
-	Source          string        `json:"source,omitempty"` // self | mdns | announce
+	Source          string        `json:"source,omitempty"` // self | mdns | announce | owner_forward
 }
 
 // HandshakeInitRequest initiates an ephemeral X25519 Gaze-Lock session with a peer.
@@ -158,6 +158,7 @@ type InboxItem struct {
 	ID              string          `json:"id"`
 	Kind            string          `json:"kind"`   // capsule | file | clipboard
 	Status          string          `json:"status"` // pending_approval | saved | dispatched | rejected
+	RejectOnly      bool            `json:"reject_only,omitempty"`
 	SessionID       string          `json:"session_id,omitempty"`
 	Sigil           string          `json:"sigil,omitempty"`
 	SigilSymbols    []string        `json:"sigil_symbols,omitempty"`

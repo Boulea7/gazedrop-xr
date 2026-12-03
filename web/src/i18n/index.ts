@@ -25,7 +25,7 @@ const zh = {
   errSession: '配对已失效，请重新核对设备。', errSend: '文件未送达。请检查对方设备的连接后重试。',
   errReceipt: '收到的回执与这次传输不符，请在对方设备上检查后再试。',
   errDecision: '无法确认保存结果，请刷新收件箱。', errDisconnect: '未能解除配对，请重试。',
-  noCode: '缺少配对码，请拒绝此请求并重新配对。', language: 'Switch to English',
+  noCode: '缺少配对码，请拒绝此请求并重新配对。', legacyRequest: '旧版请求，需对方重新配对。', language: 'Switch to English',
 }
 
 type Messages = { [K in keyof typeof zh]: string }
@@ -58,7 +58,7 @@ export const COPY: Record<Locale, Messages> = {
     errReceipt: 'The receipt did not match this transfer. Check the receiving device before retrying.',
     errDecision: 'Could not confirm the result. Refresh the inbox to check its status.',
     errDisconnect: 'Could not unpair. Please try again.',
-    noCode: 'Missing pairing code. Decline this request and pair again.', language: '切换为中文',
+    noCode: 'Missing pairing code. Decline this request and pair again.', legacyRequest: 'Older request. Ask the sender to pair again.', language: '切换为中文',
   },
 }
 

@@ -56,6 +56,7 @@ type InboxManager struct {
 	mu         sync.RWMutex
 	opts       InboxOptions
 	items      map[string]*model.InboxItem
+	legacy     *legacyPendingStore
 	httpClient *http.Client
 }
 
@@ -184,6 +185,10 @@ func (m *InboxManager) Approve(ctx context.Context, itemID string, opts ApproveO
 		m.mu.Unlock()
 		return model.InboxItem{}, errors.New("inbox item not found")
 	}
+	if ptr.RejectOnly {
+		m.mu.Unlock()
+		return model.InboxItem{}, ErrLegacyApproval
+	}
 	if ptr.Status != "pending_approval" {
 		item := *ptr
 		m.mu.Unlock()
@@ -293,6 +298,20 @@ func (m *InboxManager) Reject(itemID, reason string) (model.InboxItem, error) {
 		return item, fmt.Errorf("inbox item already decided (status=%s)", item.Status)
 	}
 	item := *ptr
+	if item.RejectOnly {
+		if m.legacy == nil || m.legacy.archive(itemID) != nil {
+			m.mu.Unlock()
+			return item, errors.New("could not archive legacy inbox item; decision was not applied")
+		}
+		item.Status = "rejected"
+		item.RejectReason = strings.TrimSpace(reason)
+		item.DecidedAt = model.NowRFC3339()
+		item.Capsule = nil
+		*ptr = item
+		m.mu.Unlock()
+		m.publish("inbox.rejected", item)
+		return item, nil
+	}
 	fileHooks := m.opts.FileHooks
 	m.mu.Unlock()
 

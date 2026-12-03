@@ -19,18 +19,32 @@
 ```sh
 make build-daemon
 (cd web && npm ci && npm run build)
-./daemon/bin/gazedropd --listen 127.0.0.1:9499 --no-mdns --no-agent-scan --web-dir "$PWD/web/dist"
+./daemon/bin/gazedropd --listen 127.0.0.1:9499 --peer-id my-gazedrop-mac --no-mdns --no-agent-scan --web-dir "$PWD/web/dist"
 ```
 
 在 Mac 打开 [本机网页伴侣](http://127.0.0.1:9499/)。网页、连接状态和传输记录使用这一个端口。开发时也可在 `web` 目录运行 `npm run dev`，通过终端显示的地址访问，由 Vite 转发到本机 9499 服务。
 
-在仓库根目录构建调试包。安装时用 `adb devices -l` 确认目标，再将命令中的 `SERIAL` 替换为对应的 USB 或无线序列号。
+另开终端，启动只处理配对和文件请求的头显入口。Mac 网页上的收件决定仍由本机操作。
+
+```sh
+./daemon/bin/gazedropd --listen 127.0.0.1:24997 --peer-forward 127.0.0.1:9499
+```
+
+在仓库根目录构建调试包。安装时用 `adb devices -l` 确认目标，再将命令中的 `SERIAL` 替换为对应的 USB 或无线序列号。以下命令让头显通过专用入口找到这台电脑。
 
 ```sh
 (cd android && ./gradlew assembleDebug)
 adb -s SERIAL install -r android/app/build/outputs/apk/debug/app-debug.apk
-adb -s SERIAL reverse tcp:9499 tcp:9499
+adb -s SERIAL reverse --no-rebind tcp:9499 tcp:24997
 adb -s SERIAL shell am start -n dev.gazedrop.xr/.platform.LaunchActivity
+```
+
+只使用 USB 隧道时，Mac 向头显发文件还需要 `adb -s SERIAL forward --no-rebind tcp:24998 tcp:9498`。在头显上打开 GazeDrop 后，下列命令把已选头显的本机转发地址登记到 Mac 的附近设备列表。然后从网页点选该设备并核对双方的配对码。
+
+```sh
+curl -fsS http://127.0.0.1:24998/api/v1/self |
+  jq -e 'select(.device_kind == "pico-space-pro") | {peer_id, display_name, device_kind, addresses: ["127.0.0.1"], port: 24998}' |
+  curl -fsS -H 'Content-Type: application/json' --data-binary @- http://127.0.0.1:9499/api/v1/peers/announce > /dev/null
 ```
 
 调试包和发布包均支持同一受信任局域网的 mDNS 设备或回环隧道。客户端在连接前校验私有目标地址，传输期间固定该地址。传输协议 v1 使用 HTTP、临时 X25519 配对和 SHA-256 文件校验。需要链路加密时，请使用已加密的可信隧道。

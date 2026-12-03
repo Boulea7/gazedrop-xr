@@ -199,15 +199,14 @@ class GazeDropController private constructor(context: Context) {
         if (discoveryJob?.isActive == true) return
         discoveryJob = scope.launch {
             val url = state.value.companionUrl
-            val snapshot = api.fetchPeersSnapshot(url).getOrNull()
-            val host = snapshot?.self
-            companionPeers = if (host == null) emptyList() else listOf(host.copy(isCompanionHost = true)) + snapshot.peers
+            val cur = state.value
+            companionPeers = api.discoverCompanion(url, cur.selfCard.takeIf { cur.localReceiverPort != null })
+            val host = companionPeers.firstOrNull { it.isCompanionHost }
             _state.update { cur ->
                 cur.copy(daemonState = if (host == null) DaemonConnectionState.LAN_ONLY else DaemonConnectionState.CONNECTED,
                     incomingSessions = cur.incomingSessions.filter { it.isCurrent() })
             }
             updatePeers()
-            if (host != null && state.value.localReceiverPort != null) api.announceSelf(url, state.value.selfCard)
         }
     }
 
@@ -348,7 +347,7 @@ class GazeDropController private constructor(context: Context) {
                     filename = file.displayName, totalBytes = size, sessionId = session.sessionId)
                 recordTransfer(sent)
                 _state.update { it.copy(pickedFile = null, beamArc = it.beamArc.copy(active = false,
-                    verifiedReceipt = true, completedSha256 = sha, bytesSent = size, progress = 1f)) }
+                    verifiedReceipt = true, receiptId = sent.transferId, completedSha256 = sha, bytesSent = size, progress = 1f)) }
                 if (sent.status == "pending_approval") observeDecision(session, sent)
             } catch (e: CancellationException) {
                 throw e

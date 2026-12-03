@@ -9,7 +9,9 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
+	"regexp"
 	"runtime"
 	"sort"
 	"strings"
@@ -50,6 +52,7 @@ type Options struct {
 // Registry maintains the local node's live IdentityCard and discovered LAN peers.
 type Registry struct {
 	mu           sync.RWMutex
+	peerUpdates  sync.Mutex // Keep route changes and their WebSocket notifications in the same order.
 	self         model.IdentityCard
 	peers        map[string]peerEntry
 	opts         Options
@@ -60,8 +63,56 @@ type Registry struct {
 }
 
 type peerEntry struct {
-	card     model.IdentityCard
-	lastSeen time.Time
+	card         model.IdentityCard
+	lastSeen     time.Time
+	ownerForward *model.IdentityCard
+	ownerUntil   time.Time
+}
+
+// OwnerForwardSource is assigned by the local server, never by an advertiser.
+const OwnerForwardSource = "owner_forward"
+
+var forwardPeerID = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,80}$`)
+
+func (entry peerEntry) visible(now time.Time, ttl time.Duration) (model.IdentityCard, bool) {
+	if entry.ownerForward != nil && now.Before(entry.ownerUntil) {
+		return *entry.ownerForward, true
+	}
+	if !entry.lastSeen.IsZero() && now.Before(entry.lastSeen.Add(ttl)) {
+		return entry.card, true
+	}
+	return model.IdentityCard{}, false
+}
+
+// HasLoopbackRoute identifies addresses that must never be accepted as regular LAN routes.
+func HasLoopbackRoute(card model.IdentityCard) bool {
+	isLocal := func(host string) bool {
+		host = strings.ToLower(strings.TrimSuffix(host, "."))
+		address, err := netip.ParseAddr(strings.Trim(host, "[]"))
+		return host == "localhost" || strings.HasSuffix(host, ".localhost") || err == nil && (address.Unmap().IsLoopback() || address.Unmap().IsUnspecified())
+	}
+	if isLocal(card.Hostname) {
+		return true
+	}
+	for _, host := range card.Addresses {
+		if isLocal(host) {
+			return true
+		}
+	}
+	return false
+}
+
+func validOwnerForward(card model.IdentityCard) bool {
+	if !forwardPeerID.MatchString(card.PeerID) || card.PeerID == "." || card.PeerID == ".." || len(card.Addresses) == 0 || card.Port < 1024 || card.Port > 65535 {
+		return false
+	}
+	for _, host := range card.Addresses {
+		addr, err := netip.ParseAddr(host)
+		if err != nil || addr.Zone() != "" || !addr.Unmap().IsLoopback() {
+			return false
+		}
+	}
+	return true
 }
 
 // NewRegistry creates a peer discovery registry for the local node.
@@ -206,8 +257,11 @@ func (r *Registry) ListPeers() []model.IdentityCard {
 	defer r.mu.RUnlock()
 
 	out := make([]model.IdentityCard, 0, len(r.peers))
+	now := time.Now()
 	for _, entry := range r.peers {
-		out = append(out, cloneCard(entry.card))
+		if card, ok := entry.visible(now, r.opts.PeerTTL); ok {
+			out = append(out, cloneCard(card))
+		}
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].DisplayName == out[j].DisplayName {
@@ -229,7 +283,8 @@ func (r *Registry) GetPeer(peerID string) (model.IdentityCard, bool) {
 	if !ok {
 		return model.IdentityCard{}, false
 	}
-	return cloneCard(entry.card), true
+	card, ok := entry.visible(time.Now(), r.opts.PeerTTL)
+	return cloneCard(card), ok
 }
 
 // ResolvePeerURL returns the best HTTP base URL for a peer_id or explicit targetURL.
@@ -265,9 +320,40 @@ func (r *Registry) ResolvePeerURL(peerID, targetURL string) (string, model.Ident
 
 // UpsertPeer records or refreshes a discovered/announced remote peer.
 func (r *Registry) UpsertPeer(card model.IdentityCard, hydrate bool) bool {
+	return r.upsertPeer(card, hydrate, false, time.Now().UTC())
+}
+
+// SetOwnerForward renews a local forwarding route explicitly registered by the owner.
+func (r *Registry) SetOwnerForward(card model.IdentityCard) bool {
+	return r.upsertPeer(card, false, true, time.Now().UTC())
+}
+
+func (r *Registry) upsertPeer(card model.IdentityCard, hydrate, owner bool, now time.Time) bool {
+	if owner {
+		if !validOwnerForward(card) {
+			return false
+		}
+		card.Source = OwnerForwardSource
+		card.Hostname = card.Addresses[0]
+	} else {
+		if HasLoopbackRoute(card) {
+			return false
+		}
+		// Addresses are IP literals; hostnames have their own field.
+		for _, address := range card.Addresses {
+			if _, err := netip.ParseAddr(address); err != nil {
+				return false
+			}
+		}
+		if card.Source == OwnerForwardSource {
+			card.Source = "announce"
+		}
+	}
 	if strings.TrimSpace(card.PeerID) == "" {
 		return false
 	}
+	r.peerUpdates.Lock()
+	defer r.peerUpdates.Unlock()
 	r.mu.Lock()
 	if card.PeerID == r.self.PeerID {
 		r.mu.Unlock()
@@ -291,25 +377,34 @@ func (r *Registry) UpsertPeer(card model.IdentityCard, hydrate bool) bool {
 	if card.Capabilities == nil {
 		card.Capabilities = []string{}
 	}
-	now := time.Now().UTC()
 	card.LastSeen = now.Format(time.RFC3339)
 
-	prev, existed := r.peers[card.PeerID]
-	// Preserve previously hydrated richer agent details when a lightweight mDNS heartbeat arrives.
-	if existed && len(card.ActiveAgents) == 0 && len(prev.card.ActiveAgents) > 0 {
-		card.ActiveAgents = prev.card.ActiveAgents
+	entry := r.peers[card.PeerID]
+	visibleUpdate := true
+	if owner {
+		owned := cloneCard(card)
+		entry.ownerForward = &owned
+		entry.ownerUntil = now.Add(r.opts.PeerTTL)
+	} else {
+		// Lightweight mDNS heartbeats may reuse details only from the ordinary LAN observation.
+		if len(card.ActiveAgents) == 0 && len(entry.card.ActiveAgents) > 0 {
+			card.ActiveAgents = entry.card.ActiveAgents
+		}
+		if len(card.Addresses) == 0 && len(entry.card.Addresses) > 0 {
+			card.Addresses = entry.card.Addresses
+		}
+		entry.card = cloneCard(card)
+		entry.lastSeen = now
+		if entry.ownerForward != nil && now.Before(entry.ownerUntil) {
+			visibleUpdate = false
+		} else {
+			entry.ownerForward = nil
+		}
 	}
-	if existed && len(card.Addresses) == 0 && len(prev.card.Addresses) > 0 {
-		card.Addresses = prev.card.Addresses
-	}
-	r.peers[card.PeerID] = peerEntry{
-		card:     cloneCard(card),
-		lastSeen: now,
-	}
+	r.peers[card.PeerID] = entry
 	cb := r.opts.OnPeerUpdated
 	r.mu.Unlock()
-
-	if cb != nil {
+	if visibleUpdate && cb != nil {
 		cb(cloneCard(card))
 	}
 	if hydrate && len(card.Addresses) > 0 {
@@ -344,6 +439,8 @@ func (r *Registry) hydratePeer(card model.IdentityCard) {
 	}
 	if full.PeerID == "" {
 		full.PeerID = card.PeerID
+	} else if full.PeerID != card.PeerID {
+		return
 	}
 	if len(full.Addresses) == 0 {
 		full.Addresses = card.Addresses
@@ -390,22 +487,37 @@ func (r *Registry) reapLoop(ctx context.Context) {
 	}
 }
 
-// ReapExpired removes peers not seen within PeerTTL and fires OnPeerLost.
+// ReapExpired falls back to a live LAN observation once its local route expires.
 func (r *Registry) ReapExpired(now time.Time) []model.IdentityCard {
+	r.peerUpdates.Lock()
+	defer r.peerUpdates.Unlock()
 	r.mu.Lock()
-	var lost []model.IdentityCard
+	var lost, updated []model.IdentityCard
 	for id, entry := range r.peers {
-		if now.Sub(entry.lastSeen) > r.opts.PeerTTL {
-			lost = append(lost, cloneCard(entry.card))
+		card, active := entry.visible(now, r.opts.PeerTTL)
+		if !active {
+			last := entry.card
+			if entry.ownerForward != nil {
+				last = *entry.ownerForward
+			}
+			lost = append(lost, cloneCard(last))
 			delete(r.peers, id)
+		} else if entry.ownerForward != nil && !now.Before(entry.ownerUntil) {
+			entry.ownerForward = nil
+			r.peers[id] = entry
+			updated = append(updated, cloneCard(card))
 		}
 	}
-	cb := r.opts.OnPeerLost
+	onUpdated, onLost := r.opts.OnPeerUpdated, r.opts.OnPeerLost
 	r.mu.Unlock()
-
-	if cb != nil {
+	if onUpdated != nil {
+		for _, c := range updated {
+			onUpdated(c)
+		}
+	}
+	if onLost != nil {
 		for _, c := range lost {
-			cb(c)
+			onLost(c)
 		}
 	}
 	return lost

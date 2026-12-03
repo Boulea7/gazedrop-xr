@@ -43,7 +43,7 @@ import kotlinx.serialization.json.put
  * into this headset's Floating +40dp Z Holographic Consent Gate.
  */
 class LocalPeerReceiverServer internal constructor(
-    private val stagingDirectory: File,
+    stagingDirectory: File,
     private val publishDownload: (File, TransferRecord) -> String,
     private val selfProvider: () -> IdentityCard,
     private val onSessionEstablished: (GazeSession) -> Unit,
@@ -68,6 +68,7 @@ class LocalPeerReceiverServer internal constructor(
     private val sessions = ConcurrentHashMap<String, ActiveInboundSession>()
     private data class PendingFile(val file: File, val record: TransferRecord)
 
+    private val staging = IncomingFileStaging(stagingDirectory)
     private val pendingFiles = ConcurrentHashMap<String, PendingFile>()
     private val receipts = ConcurrentHashMap<String, TransferRecord>()
     private var serverSocket: ServerSocket? = null
@@ -118,7 +119,7 @@ class LocalPeerReceiverServer internal constructor(
         // Keep the staging entry until publishing succeeds so the same request can be retried.
         val location = runCatching { publishDownload(pending.file, pending.record) }.getOrNull() ?: return null
         pendingFiles.remove(itemId)
-        pending.file.delete()
+        staging.discard(pending.file)
         receipts.computeIfPresent(itemId) { _, previous -> previous.copy(status = "completed") }
         return location
     }
@@ -126,7 +127,7 @@ class LocalPeerReceiverServer internal constructor(
     @Synchronized
     fun rejectLocalFile(itemId: String) {
         val pending = pendingFiles.remove(itemId) ?: return
-        pending.file.delete()
+        staging.discard(pending.file)
         receipts.computeIfPresent(itemId) { _, previous -> previous.copy(status = "rejected") }
     }
 
@@ -360,17 +361,17 @@ class LocalPeerReceiverServer internal constructor(
             return writeJsonResponse(output, 400, """{"error":"sha256_required"}""")
         }
 
-        stagingDirectory.mkdirs()
         val itemId = "hdf-${UUID.randomUUID()}"
-        val stagedFile = File(stagingDirectory, "$itemId.part")
+        val stagedFile = runCatching { staging.reserve(contentLength) }.getOrNull()
+            ?: return writeJsonResponse(output, 507, """{"error":"pending_storage_full"}""")
         val actualSha = try {
             stagedFile.outputStream().use { FileTransferWire.copyAndHash(input, it, contentLength) }
         } catch (err: IOException) {
-            stagedFile.delete()
+            staging.discard(stagedFile)
             return writeJsonResponse(output, 400, """{"error":"incomplete_upload"}""")
         }
         if (!actualSha.equals(expectedSha, ignoreCase = true)) {
-            stagedFile.delete()
+            staging.discard(stagedFile)
             return writeJsonResponse(output, 400, """{"error":"sha256_mismatch"}""")
         }
 
@@ -495,6 +496,7 @@ class LocalPeerReceiverServer internal constructor(
             400 -> "Bad Request"
             403 -> "Forbidden"
             404 -> "Not Found"
+            507 -> "Insufficient Storage"
             else -> "Error"
         }
         val bytes = jsonBody.toByteArray(Charsets.UTF_8)

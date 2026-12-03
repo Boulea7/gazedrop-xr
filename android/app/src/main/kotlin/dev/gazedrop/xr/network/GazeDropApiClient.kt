@@ -63,19 +63,27 @@ class GazeDropApiClient(
         ) { "Pair the selected device again" }
     }
 
-    suspend fun fetchPeersSnapshot(baseUrl: String): Result<GazeDropJsonCodec.PeersSnapshot> =
+    suspend fun discoverCompanion(baseUrl: String, announce: IdentityCard?): List<IdentityCard> =
         withContext(Dispatchers.IO) {
-            runCatching {
-                val url = "${baseUrl.trimEnd('/')}/api/v1/peers"
-                requireAllowed(url)
-                val req = Request.Builder().url(url).get().build()
-                http.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) throw IOException("GET /api/v1/peers failed: HTTP ${resp.code}")
-                    val body = resp.body?.string().orEmpty()
-                    val obj = GazeDropJsonCodec.json.parseToJsonElement(body).jsonObject
-                    GazeDropJsonCodec.parsePeersSnapshot(obj)
+            requireAllowed(baseUrl)
+            val base = baseUrl.trimEnd('/')
+            fun read(path: String): JsonObject? = runCatching {
+                val request = Request.Builder().url("$base/api/v1/$path").get().build()
+                http.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) return@runCatching null
+                    GazeDropJsonCodec.json.parseToJsonElement(response.body?.string().orEmpty()).jsonObject
                 }
+            }.getOrNull()
+
+            val snapshot = read("peers")?.let { runCatching { GazeDropJsonCodec.parsePeersSnapshot(it) }.getOrNull() }
+            val host = snapshot?.self
+            if (host != null && host.peerId.isNotBlank()) {
+                if (announce != null) announceSelf(base, announce)
+                return@withContext listOf(host.copy(isCompanionHost = true)) + snapshot.peers
             }
+            // A dedicated file tunnel exposes only its own public identity.
+            val identity = read("self")?.let { GazeDropJsonCodec.parseIdentityCard(it, isCompanionHost = true) }
+            listOfNotNull(identity?.takeIf { it.peerId.isNotBlank() })
         }
 
     suspend fun fetchInbox(baseUrl: String): Result<List<InboxItem>> =

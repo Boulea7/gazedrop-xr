@@ -31,24 +31,25 @@ const Version = "0.1.0"
 
 // Config configures the GazeDrop XR HTTP/WS daemon server.
 type Config struct {
-	WebUI          http.Handler
-	ListenAddr     string
-	PeerID         string
-	DisplayName    string
-	DeviceKind     string
-	AvatarColor    string
-	DownloadsDir   string
-	StagingDir     string
-	InboxDir       string
-	SyncClipboard  bool
-	DispatchExec   bool
-	DisableMDNS    bool
-	DisableScan    bool
-	DisableNotify  bool
-	HTTPClient     *http.Client
-	DispatchFn     capsule.DispatchFunc
-	AgentScannerFn func(context.Context) []model.ActiveAgent
-	ScanOptions    scan.Options
+	WebUI            http.Handler
+	ListenAddr       string
+	PeerID           string
+	DisplayName      string
+	DeviceKind       string
+	AvatarColor      string
+	DownloadsDir     string
+	StagingDir       string
+	LegacyPendingDir string
+	InboxDir         string
+	SyncClipboard    bool
+	DispatchExec     bool
+	DisableMDNS      bool
+	DisableScan      bool
+	DisableNotify    bool
+	HTTPClient       *http.Client
+	DispatchFn       capsule.DispatchFunc
+	AgentScannerFn   func(context.Context) []model.ActiveAgent
+	ScanOptions      scan.Options
 }
 
 // Server owns all GazeDrop XR subsystems and exposes the REST + WebSocket API.
@@ -160,12 +161,22 @@ func New(cfg Config) *Server {
 
 // Start starts discovery and background maintenance loops.
 func (s *Server) Start(ctx context.Context) error {
-	return s.Registry.Start(ctx)
+	if s.cfg.LegacyPendingDir != "" {
+		if err := s.Inbox.ImportLegacyPending(s.cfg.LegacyPendingDir); err != nil {
+			return err
+		}
+	}
+	if err := s.Registry.Start(ctx); err != nil {
+		s.Inbox.CloseLegacyPending()
+		return err
+	}
+	return nil
 }
 
 // Stop stops background services cleanly.
 func (s *Server) Stop() {
 	s.Registry.Stop()
+	s.Inbox.CloseLegacyPending()
 }
 
 // Handler returns the HTTP handler for net/http or httptest.
@@ -279,7 +290,30 @@ func (s *Server) handlePeerAnnounce(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	card.Source = "announce"
-	added := s.Registry.UpsertPeer(card, false)
+	var added bool
+	if discovery.HasLoopbackRoute(card) {
+		origin := r.Header.Get("Origin")
+		scheme := "http"
+		if r.TLS != nil {
+			scheme = "https"
+		}
+		fetchSite := r.Header.Get("Sec-Fetch-Site")
+		if !isLoopbackRemote(r.RemoteAddr) || !isLoopbackRemote(r.Host) ||
+			(origin != "" && origin != scheme+"://"+r.Host) ||
+			(fetchSite != "" && fetchSite != "same-origin" && fetchSite != "none") {
+			writeError(w, http.StatusForbidden, "only the local owner can register a loopback forward")
+			return
+		}
+		added = s.Registry.SetOwnerForward(card)
+		if !added {
+			writeError(w, http.StatusBadRequest, "invalid local forwarding identity or endpoint")
+			return
+		}
+		card.Source = discovery.OwnerForwardSource
+		card.Hostname = card.Addresses[0]
+	} else {
+		added = s.Registry.UpsertPeer(card, false)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":    true,
 		"added": added,
@@ -1011,6 +1045,10 @@ func (s *Server) handleApproveInbox(w http.ResponseWriter, r *http.Request) {
 		Action:      req.Action,
 		TargetAgent: req.TargetAgent,
 	})
+	if errors.Is(err, capsule.ErrLegacyApproval) {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return

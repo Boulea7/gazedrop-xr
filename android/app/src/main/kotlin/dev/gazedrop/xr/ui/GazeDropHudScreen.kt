@@ -34,7 +34,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -57,6 +56,7 @@ import dev.gazedrop.xr.model.RadarPeerPlacement
 import dev.gazedrop.xr.state.GazeDropController
 import dev.gazedrop.xr.ui.theme.GazeDropPalette as Colors
 import dev.gazedrop.xr.ui.theme.GazeDropTokens
+import dev.gazedrop.xr.ui.theme.glassSurface
 import kotlinx.coroutines.launch
 
 internal enum class SharingTab { SEND, INBOX, HISTORY }
@@ -94,17 +94,17 @@ internal fun SharingWindow(
     val shape = RoundedCornerShape(GazeDropTokens.OuterRadius)
     Column(modifier.fillMaxSize().clip(shape).background(Colors.Paper)) {
         BoxWithConstraints(
-            Modifier.fillMaxWidth().backgroundMaterial(true, Material.Thin).background(Colors.Toolbar),
+            Modifier.fillMaxWidth().backgroundMaterial(true, Material.Thin).background(Colors.ToolbarGlass),
         ) {
             val wide = maxWidth >= 780.dp
             @Composable fun Navigation() {
-                Row(Modifier.clip(CircleShape).background(Colors.Inset).padding(3.dp),
+                Row(Modifier.glassSurface(CircleShape, Colors.Well).padding(4.dp),
                     horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                     SharingTab.entries.forEach { item ->
                         val selected = item == tab
                         val text = labels.getValue(item) + if (item == SharingTab.INBOX && count > 0) " ($count)" else ""
-                        Box(Modifier.heightIn(min = 56.dp).clip(CircleShape)
-                            .background(if (selected) Colors.Paper else Color.Transparent)
+                        val tabSurface = if (selected) Modifier.glassSurface(CircleShape, lift = 2.dp) else Modifier.clip(CircleShape)
+                        Box(Modifier.heightIn(min = 56.dp).then(tabSurface)
                             .selectable(selected = selected, role = Role.Tab, onClick = { tab = item }).padding(horizontal = 15.dp),
                             contentAlignment = Alignment.Center) {
                             Text(text = text, color = if (selected) Colors.Ink else Colors.Secondary,
@@ -132,7 +132,7 @@ internal fun SharingWindow(
                 if (!wide) Navigation()
             }
         }
-        Box(Modifier.fillMaxWidth().height(1.dp).background(Colors.Line))
+
         key(tab) {
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 32.dp, vertical = 22.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -273,11 +273,11 @@ private fun PeerRow(peer: RadarPeerPlacement, locale: AppLocale, selected: Boole
         DeviceKind.WINDOWS -> "Windows"
         DeviceKind.UNKNOWN -> locale.text("设备", "Device")
     }
-    Row(Modifier.fillMaxWidth().heightIn(min = 68.dp).clip(shape)
-        .background(if (selected) Colors.Selected else Colors.Inset)
+    Row(Modifier.fillMaxWidth().heightIn(min = 68.dp)
+        .glassSurface(shape, if (selected) Colors.SelectedGlass else Colors.Glass, lift = if (selected) 2.dp else 0.dp)
         .selectable(selected = selected, role = Role.RadioButton, onClick = onSelect).padding(horizontal = 18.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-        Box(Modifier.width(44.dp).height(44.dp).clip(RoundedCornerShape(12.dp)).background(Colors.Paper),
+        Box(Modifier.width(44.dp).height(44.dp).glassSurface(RoundedCornerShape(12.dp)),
             contentAlignment = Alignment.Center) {
             Glyph(if (peer.peer.kindEnum == DeviceKind.PICO_SPACE_PRO) R.drawable.gd_radio else R.drawable.gd_monitor,
                 24.dp, Colors.Secondary)

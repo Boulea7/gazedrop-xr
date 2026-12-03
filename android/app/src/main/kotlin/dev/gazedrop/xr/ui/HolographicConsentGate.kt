@@ -1,20 +1,23 @@
 package dev.gazedrop.xr.ui
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -22,10 +25,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.pico.spatial.ui.design.Text
+import dev.gazedrop.xr.R
 import dev.gazedrop.xr.model.AppLocale
 import dev.gazedrop.xr.model.InboxItem
 import dev.gazedrop.xr.ui.theme.GazeDropPalette as Colors
 import dev.gazedrop.xr.ui.theme.GazeDropTokens
+import dev.gazedrop.xr.ui.theme.glassSurface
 import java.util.Locale
 
 internal fun AppLocale.text(zh: String, en: String) = if (this == AppLocale.ZH_CN) zh else en
@@ -37,6 +42,7 @@ internal fun FileAction(
     modifier: Modifier = Modifier,
     primary: Boolean = false,
     enabled: Boolean = true,
+    icon: Int? = null,
 ) {
     val shape = RoundedCornerShape(28.dp)
     val ink = when {
@@ -44,18 +50,29 @@ internal fun FileAction(
         primary -> Color.White
         else -> Colors.Ink
     }
-    val surface = when {
-        !enabled -> Colors.Inset
-        primary -> Colors.Ink
-        else -> Colors.Paper
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val pressed by interaction.collectIsPressedAsState()
+    val fill = when {
+        !enabled || pressed && !primary -> Colors.Well
+        primary -> Colors.PrimaryGlass
+        else -> Colors.Glass
     }
-    Box(
-        modifier = modifier.heightIn(min = GazeDropTokens.MinHitTarget).clip(shape)
-            .background(surface).border(1.dp, if (enabled && primary) Colors.Ink else Colors.Line, shape)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+    val edge = when {
+        focused && enabled -> Brush.linearGradient(listOf(Colors.Accent, Colors.Accent))
+        enabled && primary -> Colors.PrimaryEdge
+        else -> Colors.GlassEdge
+    }
+    Row(
+        modifier.heightIn(min = GazeDropTokens.MinHitTarget)
+            .glassSurface(shape, fill, edge, lift = if (enabled && !pressed) 2.dp else 0.dp)
+            .clickable(interactionSource = interaction, indication = LocalIndication.current,
+                enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = 18.dp, vertical = 10.dp),
-        contentAlignment = Alignment.Center,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
     ) {
+        if (icon != null) Glyph(icon, 18.dp, ink)
         Text(text = label, color = ink, fontSize = 16.sp, fontWeight = FontWeight.Medium,
             maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
@@ -85,7 +102,7 @@ internal fun IncomingRequest(
         ?: locale.text("上下文文件", "Context file")
     val shape = RoundedCornerShape(GazeDropTokens.InnerRadius)
     Column(
-        Modifier.fillMaxWidth().clip(shape).background(Colors.Paper).border(1.dp, Colors.Line, shape).padding(20.dp),
+        Modifier.fillMaxWidth().glassSurface(shape, lift = 4.dp).padding(22.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         DetailText(locale.text("来自 $sender", "From $sender"))
@@ -103,7 +120,7 @@ internal fun IncomingRequest(
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             FileAction(locale.text("拒绝", "Decline"), onReject, enabled = !busy)
             FileAction(locale.text("接受并保存", "Accept and save"), onSave,
-                primary = true, enabled = !busy && item.sigil.isNotBlank())
+                primary = true, enabled = !busy && item.sigil.isNotBlank(), icon = R.drawable.gd_check_circle)
         }
     }
 }
