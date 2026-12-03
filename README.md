@@ -10,22 +10,28 @@
 [![PICO OS 6](https://img.shields.io/badge/PICO%20OS%206-Spatial%20Compose%206.3.4-f59e0b.svg)](#pico-os-6-spatial-architecture)
 [![WebSpatial 2.0](https://img.shields.io/badge/WebSpatial-React%202.0-38bdf8.svg)](#quickstart-mac--pico-space-pro)
 [![Go Daemon & MCP](https://img.shields.io/badge/gazedropd-Go%20%2B%20MCP-10b981.svg)](#agent-skill--mcp-integration)
+[![PXRC-Package-R1001](https://img.shields.io/badge/PXRC--R1001-3--Layer%201024px%20Icon-22c55e.svg)](android/app/src/main/res/drawable/)
+[![Android 16 16KB ELF](https://img.shields.io/badge/Android%2016-arm64--v8a%20%7C%2016KB%20ELF-6366f1.svg)](android/app/build.gradle.kts)
+[![PICO Space Program 2026](https://img.shields.io/badge/PICO%20Space%20Program-2026%20Ready-ec4899.svg)](docs/CONTEST_SUBMISSION_KIT.md)
 
-[English](#english) | [中文说明](#中文说明) | [Protocol Spec](docs/PROTOCOL.md) | [Agent Skill](skills/gazedrop/SKILL.md)
+[English](#english) | [中文说明](#中文说明) | [Protocol Spec](docs/PROTOCOL.md) | [Vibe Lab 参赛提审包](docs/CONTEST_SUBMISSION_KIT.md) | [Agent Skill](skills/gazedrop/SKILL.md)
 
 ---
 
 ## Real On-Headset VR / MR Demo · 实机空间演示
 
 <!-- VR_DEMO_SHOWCASE_START -->
-> **Real PICO Space Pro (`B3110` / PICO OS 6) spatial captures & interactive 4K VR/MR demo videos will be embedded here alongside the `v0.1.0` release.**  
-> 即将上线 PICO Space Pro 实机空间截屏与 4K 交互录屏演示（高清 MP4 将发布在 [GitHub Releases](https://github.com/Boulea7/gazedrop-xr/releases)）：
->
-> - **Kiroshi / Sophon LAN Peer Radar**: Auto-discovering live Mac & Space Pro peers + active `Claude Code` / `Codex` / `Antigravity` sessions.
-> - **Kiroshi Optical World Scanner ("歧路司万物扫描")**: Look at any real-world object, screen, or QR code → float a live Kiroshi Dossier card with specs/lore + 1-pinch beam to a peer or your AI Agent.
-> - **Look-to-Lock Mutual Gaze Pairing ("对视一下，意念互通")**: 1.0s Kiroshi Lock Ring → ephemeral X25519 ECDH → matching 4-symbol Cyber-Sigil (`◈ ⬡ △ ⌘`).
-> - **Pinch-Drag File & Context Capsule Beam**: Neon Sophon data-stream arc with live MB/s progress and SHA-256 verified receipt.
-> - **Floating `+40dp Z` Holographic Consent Gate & Detached `GazeDropCapsuleWindow`**: Explicit `[Save File/Context]` / `[Dispatch to My Agent]` / `[Reject]` approval card plus side-by-side diff/dossier inspection.
+> **Real PICO Space Pro (`B3110` / PICO OS 6) spatial captures & interactive `1920×1080 @ 30fps` VR demo video (privacy-scrubbed)** — download the full H.264 showcase MP4, Release/Debug APKs, `gazedropd` daemon binaries, and Vibe Lab posters from [**GitHub Release `v0.1.0`**](https://github.com/Boulea7/gazedrop-xr/releases/tag/v0.1.0).  
+> **PICO Space Pro 真实头显交互实录（已严格隐私脱敏）** — 完整高清实机 MP4、APK 与 `gazedropd` 守护进程请前往 [**GitHub Release `v0.1.0`**](https://github.com/Boulea7/gazedrop-xr/releases/tag/v0.1.0) 下载！
+
+![GazeDrop XR — PICO Space Pro Real On-Headset VR Interactive Preview](docs/media/gazedrop-xr-preview.webp)
+
+| X25519 对视锁与智子光弧 · Gaze-Lock & Neon Sophon Arc | `+40dp Z` 三体全息同意门禁 · Floating Holographic Consent Gate |
+| :---: | :---: |
+| ![GazeDrop XR X25519 Gaze-Lock and Sophon Arc](docs/media/gazedrop-xr-locked-poster.png) | ![GazeDrop XR +40dp Z Holographic Consent Gate](docs/media/gazedrop-xr-poster.png) |
+| Kiroshi 局域网光学雷达自动发现本机 AI Agent、1.0s 对视触发 X25519 零信任四符文与智子能量弧 | 接收端浮出 `+40dp Z` 物理悬浮确认门，明确展示仓库 Diff 与意图，零静默执行 |
+
+> **PICO Vibe Lab / Space Program 2026 提审素材**：宽幅海报 [`android/assets/banner-wide-2560x1440.png`](android/assets/banner-wide-2560x1440.png)（`2560×1440`）、方形海报 [`android/assets/banner-square-1024x1024.png`](android/assets/banner-square-1024x1024.png)（`1024×1024`）、`<3 min` 路演分镜与评审映射见 [`docs/CONTEST_SUBMISSION_KIT.md`](docs/CONTEST_SUBMISSION_KIT.md)。
 <!-- VR_DEMO_SHOWCASE_END -->
 
 ---
