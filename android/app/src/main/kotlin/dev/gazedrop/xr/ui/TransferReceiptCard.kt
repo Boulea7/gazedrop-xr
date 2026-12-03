@@ -1,0 +1,196 @@
+package dev.gazedrop.xr.ui
+
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.progressSemantics
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.pico.spatial.ui.design.Text
+import dev.gazedrop.xr.R
+import dev.gazedrop.xr.model.AppLocale
+import dev.gazedrop.xr.model.DeliveryFailure
+import dev.gazedrop.xr.model.DeliveryPhase
+import dev.gazedrop.xr.model.IncomingFileProgress
+import dev.gazedrop.xr.model.OutgoingDelivery
+import dev.gazedrop.xr.model.PickedLocalFile
+import dev.gazedrop.xr.platform.loadPickedPreview
+import dev.gazedrop.xr.ui.theme.GazeDropPalette as Colors
+import dev.gazedrop.xr.ui.theme.glassSurface
+
+private val ReceiptEdge = Brush.linearGradient(
+    0f to Color.White, .34f to Color.White.copy(alpha = .85f), .74f to Color.Transparent, 1f to Color.Transparent,
+)
+
+internal fun DeliveryPhase.title(locale: AppLocale) = when (this) {
+    DeliveryPhase.PREPARING -> locale.text("正在准备文件", "Preparing file")
+    DeliveryPhase.TRANSFERRING -> locale.text("正在发送", "Sending")
+    DeliveryPhase.VERIFYING -> locale.text("正在确认送达", "Confirming delivery")
+    DeliveryPhase.AWAITING_DECISION -> locale.text("等待对方保存", "Awaiting recipient")
+    DeliveryPhase.RECEIPT_UNAVAILABLE -> locale.text("暂时收不到回执", "Receipt unavailable")
+    DeliveryPhase.DELIVERED -> locale.text("已送达", "Delivered")
+    DeliveryPhase.SAVED -> locale.text("对方已保存", "Saved by recipient")
+    DeliveryPhase.DECLINED -> locale.text("对方已拒绝", "Declined by recipient")
+    DeliveryPhase.FAILED -> locale.text("未能确认送达", "Delivery unconfirmed")
+    DeliveryPhase.UNKNOWN -> locale.text("保存结果待核实", "Save status unknown")
+}
+
+internal fun OutgoingDelivery.statusTitle(locale: AppLocale): String = when (failure.takeIf { phase == DeliveryPhase.FAILED }) {
+    DeliveryFailure.FILE_UNREADABLE -> locale.text("无法读取所选文件", "File could not be read")
+    DeliveryFailure.FILE_TOO_LARGE -> locale.text("文件超过大小上限", "File is too large")
+    DeliveryFailure.PAIRING_EXPIRED -> locale.text("需要重新配对", "Pairing expired")
+    else -> phase.title(locale)
+}
+
+private fun OutgoingDelivery.receiptNote(locale: AppLocale): String? = when (phase) {
+    DeliveryPhase.PREPARING -> locale.text("正在读取文件并计算校验值。", "Reading the file and calculating its checksum.")
+    DeliveryPhase.TRANSFERRING -> locale.text("正在传送文件数据。", "Transferring file data.")
+    DeliveryPhase.VERIFYING -> locale.text("文件已发出，正在等待接收设备校验。", "The file was sent. Waiting for the receiving device to verify it.")
+    DeliveryPhase.AWAITING_DECISION -> locale.text("文件已送达，对方可以选择保存或拒绝。", "The file arrived. The recipient can save or decline it.")
+    DeliveryPhase.RECEIPT_UNAVAILABLE -> locale.text("文件已送达。连接恢复后，将继续查询保存结果。", "The file arrived. Receipt checks resume when the connection returns.")
+    DeliveryPhase.DELIVERED -> locale.text("接收设备仅提供送达回执。可在对方收件箱核实保存结果。", "This receiver reports delivery only. Check its inbox for the save status.")
+    DeliveryPhase.SAVED, DeliveryPhase.DECLINED -> null
+    DeliveryPhase.FAILED -> when (failure) {
+        DeliveryFailure.FILE_UNREADABLE -> locale.text("请在文件选择器中重新选择一份可读取的文件。", "Choose a readable file in the file picker.")
+        DeliveryFailure.FILE_TOO_LARGE -> locale.text("单个文件最大为 2 GiB。请选择较小的文件。", "Choose a file of 2 GiB or less.")
+        DeliveryFailure.PAIRING_EXPIRED -> locale.text("再次核对接收设备的配对码即可发送。", "Verify the recipient’s pairing code again to send.")
+        else -> locale.text("请先查看对方的收件箱，再决定是否重试。", "Check the receiving inbox before retrying.")
+    }
+    DeliveryPhase.UNKNOWN -> locale.text("请在接收设备的收件箱核实结果。", "Check the file in the receiving inbox.")
+}
+
+@Composable
+internal fun TransferReceiptCard(
+    progress: OutgoingDelivery,
+    locale: AppLocale,
+    modifier: Modifier = Modifier,
+    selectedPreview: PickedLocalFile? = null,
+) {
+    val uploading = progress.phase == DeliveryPhase.TRANSFERRING
+    val written = progress.bytesSent?.takeIf { uploading && it >= 0 }
+    val fraction = transferFraction(written, progress.totalBytes)
+    val peer = progress.peerName.ifBlank { locale.text("接收设备", "Receiving device") }
+    val statusColor = when (progress.phase) {
+        DeliveryPhase.SAVED -> Color(0xFF2F6757)
+        DeliveryPhase.FAILED, DeliveryPhase.DECLINED -> Colors.Error
+        else -> Colors.Ink
+    }
+
+    Column(modifier.fillMaxWidth().glassSurface(RoundedCornerShape(22.dp), edge = ReceiptEdge, lift = 3.dp)
+        .padding(horizontal = 24.dp, vertical = 22.dp), verticalArrangement = Arrangement.spacedBy(22.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(13.dp)) {
+            ReceiptFileIcon(progress, selectedPreview)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(progress.filename, color = Colors.Ink, fontSize = 19.sp, fontWeight = FontWeight.SemiBold,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(locale.text("发给 $peer", "To $peer"), color = Colors.Secondary, fontSize = 16.sp,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        Column(Modifier.heightIn(min = 72.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(progress.statusTitle(locale), modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
+                    color = statusColor, fontSize = 27.sp, fontWeight = FontWeight.SemiBold)
+                if (fraction != null) {
+                    Text("${(fraction * 100).toInt()}%", color = Colors.Accent, fontSize = 22.sp, fontWeight = FontWeight.Medium)
+                } else if (progress.phase == DeliveryPhase.SAVED) {
+                    Glyph(R.drawable.gd_check_circle, 26.dp, statusColor)
+                }
+            }
+            if (fraction != null) TransferMeter(fraction.toFloat())
+            if (written != null) {
+                val amount = if (progress.totalBytes != null) "${formatByteSize(written)} / ${formatByteSize(progress.totalBytes)}"
+                    else locale.text("已发送 ${formatByteSize(written)}", "${formatByteSize(written)} sent")
+                val speed = progress.speedBytesPerSecond?.takeIf { it.isFinite() && it >= 1.0 }
+                DetailText(if (speed == null) amount else "$amount  ·  ${formatByteSize(speed.toLong())}/s")
+            } else {
+                val detail = progress.receiptNote(locale) ?: progress.totalBytes?.let {
+                    locale.text("文件大小 ${formatByteSize(it)}", "File size ${formatByteSize(it)}")
+                }
+                if (detail != null) DetailText(detail)
+            }
+        }
+    }
+}
+
+private fun transferFraction(bytes: Long?, total: Long?): Double? =
+    if (bytes != null && bytes >= 0 && total != null && total > 0) (bytes.toDouble() / total).coerceIn(0.0, 1.0)
+    else null
+
+@Composable
+private fun TransferMeter(fraction: Float) {
+    val track = RoundedCornerShape(5.dp)
+    Box(Modifier.fillMaxWidth().height(7.dp).clip(track).background(Color(0xFFDCE5EB)).progressSemantics(fraction)) {
+        if (fraction > 0f) Box(Modifier.fillMaxWidth(fraction).height(7.dp).clip(track)
+            .background(Brush.verticalGradient(listOf(Color(0xFF638BA5), Colors.Accent))))
+    }
+}
+
+@Composable
+internal fun IncomingTransferCard(progress: IncomingFileProgress, locale: AppLocale) {
+    val verifying = progress.bytesReceived == progress.totalBytes
+    val peer = progress.peerName.ifBlank { locale.text("附近设备", "Nearby device") }
+    Column(Modifier.fillMaxWidth().glassSurface(RoundedCornerShape(22.dp), edge = ReceiptEdge, lift = 2.dp).padding(22.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            FileGlyph(progress.filename, progress.mimeType)
+            Column(Modifier.weight(1f)) {
+                Text(progress.filename, color = Colors.Ink, fontSize = 19.sp, fontWeight = FontWeight.SemiBold,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                DetailText(locale.text("来自 $peer", "From $peer"))
+            }
+        }
+        val title = if (verifying) locale.text("正在校验文件", "Verifying file") else locale.text("正在接收", "Receiving")
+        Text(title, color = Colors.Ink, fontSize = 24.sp, fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+        if (verifying) {
+            DetailText(locale.text("校验完成后，你可以选择保存或拒绝。", "After verification you can save or decline the file."))
+        } else {
+            transferFraction(progress.bytesReceived, progress.totalBytes)?.let { TransferMeter(it.toFloat()) }
+            DetailText("${formatByteSize(progress.bytesReceived)} / ${formatByteSize(progress.totalBytes)}")
+        }
+    }
+}
+
+@Composable
+private fun ReceiptFileIcon(progress: OutgoingDelivery, selectedPreview: PickedLocalFile?) {
+    if (selectedPreview != null && selectedPreview.mimeType.startsWith("image/")) {
+        val context = LocalContext.current
+        val bitmap by produceState<android.graphics.Bitmap?>(null, selectedPreview.uri) {
+            value = loadPickedPreview(context, selectedPreview, 160)
+        }
+        bitmap?.let {
+            Image(bitmap = it.asImageBitmap(), contentDescription = null,
+                modifier = Modifier.size(54.dp).clip(RoundedCornerShape(12.dp)).background(Colors.Inset),
+                contentScale = ContentScale.Fit)
+            return
+        }
+    }
+    FileGlyph(progress.filename, progress.mimeType, size = 54.dp)
+}

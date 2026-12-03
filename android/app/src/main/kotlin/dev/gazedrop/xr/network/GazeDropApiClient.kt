@@ -57,7 +57,7 @@ class GazeDropApiClient(
     }
 
     private fun requireFileSession(baseUrl: String, session: GazeSession) {
-        require(session.status == "locked" && session.sessionToken.isNotBlank() &&
+        require(session.status == "locked" && session.sessionId.isNotBlank() && session.peerId.isNotBlank() && session.sessionToken.isNotBlank() &&
             session.targetUrl.trimEnd('/') == baseUrl.trimEnd('/') &&
             Instant.parse(session.expiresAt).isAfter(Instant.now())
         ) { "Pair the selected device again" }
@@ -271,7 +271,7 @@ class GazeDropApiClient(
 
     /**
      * Streams raw file / screenshot / clipboard bytes directly to a locked peer's `/api/v1/transfers/upload`
-     * while emitting real-time progress callbacks (bytesSent, totalBytes, speedMbps).
+     * The final progress callback means the complete request body has been flushed.
      */
     suspend fun uploadStreamDirect(
         targetBaseUrl: String,
@@ -284,17 +284,20 @@ class GazeDropApiClient(
         sha256: String,
         requireConsent: Boolean,
         openInputStream: () -> InputStream,
-        onProgress: (bytesSent: Long, totalBytes: Long, speedMbps: Double) -> Unit,
+        onProgress: (bytesSent: Long, totalBytes: Long, speedBytesPerSecond: Double) -> Unit,
     ): Result<TransferRecord> = withContext(Dispatchers.IO) {
         runCatching {
             val url = "${targetBaseUrl.trimEnd('/')}/api/v1/transfers/upload"
             requireFileSession(targetBaseUrl, session)
             require(requireConsent) { "File sharing requires recipient approval" }
-            require(totalBytes >= 0 && FileTransferWire.sha256Pattern.matches(sha256)) { "File details unavailable" }
+            require(totalBytes in 0..FileTransferWire.maxFileBytes && FileTransferWire.sha256Pattern.matches(sha256)) {
+                "File details unavailable"
+            }
             val safeName = FileTransferWire.safeName(filename)
             val streamingBody = object : RequestBody() {
                 override fun contentType() = mimeType.toMediaTypeOrNull() ?: "application/octet-stream".toMediaType()
-                override fun contentLength(): Long = if (totalBytes >= 0L) totalBytes else -1L
+                override fun contentLength(): Long = totalBytes
+                override fun isOneShot(): Boolean = true
 
                 override fun writeTo(sink: BufferedSink) {
                     val buf = ByteArray(64 * 1024)
@@ -302,24 +305,22 @@ class GazeDropApiClient(
                     val startedNs = System.nanoTime()
                     var lastEmitNs = startedNs
                     openInputStream().use { input ->
-                        while (true) {
-                            val read = input.read(buf)
-                            if (read <= 0) break
+                        while (sent < totalBytes) {
+                            val read = input.read(buf, 0, minOf(buf.size.toLong(), totalBytes - sent).toInt())
+                            if (read <= 0) throw IOException("Selected file ended before its measured length")
                             sink.write(buf, 0, read)
                             sent += read
                             val now = System.nanoTime()
-                            if (now - lastEmitNs >= 50_000_000L || (totalBytes > 0L && sent >= totalBytes)) {
-                                val elapsedSec = ((now - startedNs) / 1_000_000_000.0).coerceAtLeast(0.001)
-                                val mbps = (sent / (1024.0 * 1024.0)) / elapsedSec
-                                onProgress(sent, totalBytes.coerceAtLeast(sent), mbps)
+                            if (sent < totalBytes && now - lastEmitNs >= 50_000_000L) {
+                                onProgress(sent, totalBytes, sent * 1_000_000_000.0 / (now - startedNs).coerceAtLeast(1))
                                 lastEmitNs = now
                             }
                         }
+                        if (input.read() != -1) throw IOException("Selected file grew after it was measured")
                     }
                     sink.flush()
-                    val elapsedSec = ((System.nanoTime() - startedNs) / 1_000_000_000.0).coerceAtLeast(0.001)
-                    val mbps = (sent / (1024.0 * 1024.0)) / elapsedSec
-                    onProgress(sent, totalBytes.coerceAtLeast(sent), mbps)
+                    val elapsedNs = (System.nanoTime() - startedNs).coerceAtLeast(1)
+                    onProgress(sent, totalBytes, sent * 1_000_000_000.0 / elapsedNs)
                 }
             }
 
@@ -340,10 +341,8 @@ class GazeDropApiClient(
                 .header("X-GazeDrop-Require-Consent", "true")
 
             http.newCall(reqBuilder.build()).execute().use { resp ->
-                val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) throw IOException("Upload failed (HTTP ${resp.code})")
-                val obj = GazeDropJsonCodec.json.parseToJsonElement(body).jsonObject
-                FileTransferWire.verifiedReceipt(obj, sha256, totalBytes)
+                FileTransferWire.verifiedReceipt(resp.receiptObject(), sha256, totalBytes, session.sessionId)
             }
         }
     }
@@ -355,23 +354,24 @@ class GazeDropApiClient(
     ): Result<TransferRecord> = withContext(Dispatchers.IO) {
         runCatching {
             requireFileSession(baseUrl, session)
-            require(transferId !in setOf(".", "..") && transferId.isNotBlank())
+            require(FileTransferWire.transferIdPattern.matches(transferId))
             val url = baseUrl.trimEnd('/').toHttpUrl().newBuilder()
                 .addPathSegments("api/v1/transfers").addPathSegment(transferId).addPathSegment("receipt").build()
             val request = Request.Builder().url(url)
                 .header("X-GazeDrop-Session", session.sessionId)
                 .header("Authorization", "Bearer ${session.sessionToken}").build()
             http.newCall(request).execute().use { response ->
+                if (response.code == 401 || response.code == 403 || response.code == 410) throw ReceiptAccessEnded()
                 if (!response.isSuccessful) throw IOException("Receipt unavailable (HTTP ${response.code})")
-                val obj = GazeDropJsonCodec.json.parseToJsonElement(response.body?.string().orEmpty()).jsonObject
-                val record = GazeDropJsonCodec.parseTransferRecord(obj)
-                if (record.transferId != transferId || record.sessionId != session.sessionId ||
-                    !record.sha256Verified || !FileTransferWire.sha256Pattern.matches(record.sha256) ||
-                    record.status !in setOf("pending_approval", "completed", "rejected")
-                ) throw IOException("Invalid receipt for this file")
-                record
+                FileTransferWire.decisionReceipt(response.receiptObject(), transferId, session.sessionId)
             }
         }
+    }
+
+    private fun Response.receiptObject(): JsonObject {
+        val source = body?.source() ?: throw IOException("Missing file receipt")
+        if (source.request(64L * 1024 + 1)) throw IOException("File receipt exceeds size limit")
+        return GazeDropJsonCodec.json.parseToJsonElement(source.readUtf8()).jsonObject
     }
 
     /**

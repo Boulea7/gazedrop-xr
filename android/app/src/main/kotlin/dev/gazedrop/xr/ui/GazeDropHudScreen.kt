@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -50,15 +52,19 @@ import dev.gazedrop.xr.R
 import dev.gazedrop.xr.GAZEDROP_SOPHON_STAGE_ID
 import dev.gazedrop.xr.model.AppLocale
 import dev.gazedrop.xr.model.DaemonConnectionState
+import dev.gazedrop.xr.model.DeliveryFailure
+import dev.gazedrop.xr.model.DeliveryPhase
 import dev.gazedrop.xr.model.DeviceKind
 import dev.gazedrop.xr.model.GazeDropUiState
 import dev.gazedrop.xr.model.GazeLockPhase
+import dev.gazedrop.xr.model.OutgoingDelivery
 import dev.gazedrop.xr.model.RadarPeerPlacement
 import dev.gazedrop.xr.state.GazeDropController
 import dev.gazedrop.xr.ui.theme.GazeDropPalette as Colors
 import dev.gazedrop.xr.ui.theme.GazeDropTokens
 import dev.gazedrop.xr.ui.theme.glassSurface
 import kotlinx.coroutines.launch
+import java.time.Instant
 
 internal enum class SharingTab { SEND, INBOX, HISTORY }
 
@@ -93,7 +99,8 @@ internal fun SharingWindow(
         }
     }
     val count = state.pendingConsentItems.size
-    val pairingToReview = state.incomingSessions.any { session -> state.inbox.none { it.sessionId == session.sessionId } }
+    val pairingToReview = state.incomingSessions.any { session -> state.inbox.none { it.sessionId == session.sessionId } &&
+        state.incomingProgress.none { it.sessionId == session.sessionId } }
     val labels = mapOf(
         SharingTab.SEND to locale.text("发送", "Send"),
         SharingTab.INBOX to locale.text("收件箱", "Inbox"),
@@ -154,13 +161,17 @@ internal fun SharingWindow(
                     FileAction(locale.text("查看 $count 个接收请求", "Review incoming requests ($count)"),
                         { tab = SharingTab.INBOX })
                 }
-                if (count == 0 && pairingToReview && tab != SharingTab.INBOX) {
-                    FileAction(locale.text("查看对方的配对码", "View incoming pairing code"), { tab = SharingTab.INBOX })
+                if (count == 0 && tab != SharingTab.INBOX) {
+                    if (state.incomingProgress.isNotEmpty()) {
+                        FileAction(locale.text("查看正在接收的文件", "View incoming transfer"), { tab = SharingTab.INBOX })
+                    } else if (pairingToReview) {
+                        FileAction(locale.text("查看对方的配对码", "View incoming pairing code"), { tab = SharingTab.INBOX })
+                    }
                 }
                 when (tab) {
                     SharingTab.SEND -> SendPane(state, controller)
                     SharingTab.INBOX -> InboxPane(state, controller)
-                    SharingTab.HISTORY -> HistoryPane(state)
+                    SharingTab.HISTORY -> HistoryPane(state, controller::checkReceipt)
                 }
             }
         }
@@ -173,19 +184,36 @@ private fun SendPane(state: GazeDropUiState, controller: GazeDropController) {
     val receiver = state.selectedPeer?.peer
     val session = state.activeSessionForSelected
     val verified = session != null && state.confirmedSessionId == session.sessionId
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(locale.text("文件投送", "Send a file"), color = Colors.Ink, fontSize = 34.sp,
-            fontWeight = FontWeight.SemiBold)
-        DetailText(locale.text("选择文件与接收设备。", "Choose a file and a nearby recipient."))
+    val progress = state.currentOutgoing
+    if (progress != null) {
+        val preview = remember(progress.attemptId) { state.pickedFile }
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+            Column(Modifier.widthIn(max = 704.dp).fillMaxWidth().padding(vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                TransferReceiptCard(progress, locale, selectedPreview = preview)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (progress.canCheckReceipt || progress.isCheckingReceipt) ReceiptCheckAction(progress, locale, controller::checkReceipt)
+                    if (progress.canRetry && verified && progress.failure != DeliveryFailure.FILE_TOO_LARGE) {
+                        FileAction(locale.text("重试发送", "Retry sending"), { controller.retryOutgoing(progress.attemptId) })
+                    } else if (progress.phase == DeliveryPhase.FAILED && state.pickedFile != null &&
+                        progress.failure != DeliveryFailure.FILE_TOO_LARGE && progress.failure != DeliveryFailure.FILE_UNREADABLE) {
+                        FileAction(locale.text("选择接收设备", "Choose a recipient"), controller::returnToFileDraft)
+                    }
+                    if (!state.isUploading) {
+                        FileAction(locale.text("选择下一个文件", "Choose another file"), controller::requestPickLocalFile)
+                    }
+                }
+            }
+        }
+        return
     }
+    Text(locale.text("文件投送", "Send a file"), color = Colors.Ink, fontSize = 34.sp, fontWeight = FontWeight.SemiBold)
     @Composable fun Files(modifier: Modifier) {
         Column(modifier, verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            SectionTitle(locale.text("待发送文件", "Your file"))
-            FileSelection(state.pickedFile, locale, !state.beamArc.active, controller::requestPickLocalFile)
-            DeliveryProgress(state)
+            FileSelection(state.pickedFile, locale, !state.isUploading, controller::requestPickLocalFile)
             if (verified && state.pickedFile != null && receiver != null) {
                 FileAction(locale.text("发送给 ${receiver.displayName}", "Send to ${receiver.displayName}"),
-                    controller::beamActivePayload, primary = true, enabled = !state.beamArc.active)
+                    controller::beamActivePayload, primary = true, enabled = !state.isUploading)
             }
         }
     }
@@ -215,13 +243,16 @@ private fun SendPane(state: GazeDropUiState, controller: GazeDropController) {
                     else locale.text("与此设备配对", "Pair with this device"), { controller.lockPeerNow(receiver.peerId) },
                     primary = true, enabled = state.lockPhase != GazeLockPhase.HANDSHAKING)
             } else if (session != null) {
-                PairingCode(session.sigil, locale)
                 if (verified) {
-                    DetailText(locale.text("已核对接收设备", "Recipient verified"), Colors.Accent)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Glyph(R.drawable.gd_check_circle, 20.dp, Colors.Accent)
+                        DetailText(locale.text("已核对接收设备", "Recipient verified"), Colors.Accent)
+                    }
                     if (receiver?.source == "local_invitation") {
                         FileAction(locale.text("记住本机连接", "Remember this connection"), controller::rememberLocalTunnel)
                     }
                 } else {
+                    PairingCode(session.sigil, locale)
                     DetailText(locale.text("请与对方核对这组符号。", "Check these symbols on the other device."))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         FileAction(locale.text("取消", "Cancel"), controller::releaseLockForSelected)
@@ -307,13 +338,16 @@ private fun PeerRow(peer: RadarPeerPlacement, locale: AppLocale, selected: Boole
 private fun InboxPane(state: GazeDropUiState, controller: GazeDropController) {
     val locale = state.locale
     SectionTitle(locale.text("收件箱", "Inbox"))
+    state.incomingProgress.forEach { progress ->
+        key(progress.transferId) { IncomingTransferCard(progress, locale) }
+    }
     state.incomingSessions.forEach { session ->
-        if (state.inbox.none { it.sessionId == session.sessionId }) {
+        if (state.inbox.none { it.sessionId == session.sessionId } && state.incomingProgress.none { it.sessionId == session.sessionId }) {
             DetailText(locale.text("与 ${session.peerName} 核对配对码", "Compare the code with ${session.peerName}"))
             PairingCode(session.sigil, locale)
         }
     }
-    if (state.inbox.isEmpty()) {
+    if (state.inbox.isEmpty() && state.incomingProgress.isEmpty()) {
         EmptyPane(R.drawable.gd_inbox, locale.text("暂无接收请求", "No incoming requests"),
             if (state.localReceiverPort != null)
             locale.text("已准备好接收。对方发送文件后，在这里确认保存。", "Ready to receive. Incoming files appear here for your approval.")
@@ -329,7 +363,7 @@ private fun InboxPane(state: GazeDropUiState, controller: GazeDropController) {
                     DetailText(item.transfer?.filename ?: item.capsule?.repoName ?: locale.text("上下文文件", "Context file"), Colors.Ink)
                     DetailText(if (item.status == "saved" && item.transfer != null)
                         locale.text("已保存至 下载 / GazeDrop", "Saved to Downloads / GazeDrop")
-                    else transferStatus(item.status, locale))
+                    else incomingStatus(item.status, locale))
                 }
             }
         }
@@ -337,26 +371,67 @@ private fun InboxPane(state: GazeDropUiState, controller: GazeDropController) {
 }
 
 @Composable
-private fun HistoryPane(state: GazeDropUiState) {
+private fun ReceiptCheckAction(progress: OutgoingDelivery, locale: AppLocale, checkReceipt: (String) -> Unit) {
+    FileAction(locale.text("查询回执", "Check receipt"), { checkReceipt(progress.attemptId) },
+        enabled = !progress.isCheckingReceipt, icon = R.drawable.gd_refresh_cw)
+}
+
+private data class HistoryEntry(
+    val time: Instant,
+    val filename: String,
+    val mimeType: String,
+    val detail: String,
+    val status: String,
+    val delivery: OutgoingDelivery? = null,
+)
+
+@Composable
+private fun HistoryPane(state: GazeDropUiState, checkReceipt: (String) -> Unit) {
     val locale = state.locale
+    val outgoing = state.outgoingHistory
+    val records = remember(outgoing, state.transfers, locale) {
+        fun time(value: String) = runCatching { Instant.parse(value) }.getOrDefault(Instant.MIN)
+        val sent = outgoing.map { delivery ->
+            val size = delivery.totalBytes?.let { " · ${formatByteSize(it)}" }.orEmpty()
+            val peer = delivery.peerName.ifBlank { locale.text("接收设备", "Receiving device") }
+            val status = when (delivery.phase) {
+                DeliveryPhase.DELIVERED -> locale.text("已送达，保存结果待核实", "Delivered · save status unknown")
+                DeliveryPhase.AWAITING_DECISION -> locale.text("已送达，等待对方保存", "Delivered · awaiting recipient")
+                else -> delivery.statusTitle(locale)
+            }
+            HistoryEntry(time(delivery.startedAt), delivery.filename, delivery.mimeType,
+                locale.text("发给 $peer", "To $peer") + size, status, delivery)
+        }
+        val received = state.transfers.filter { it.direction != "send" }.map { item ->
+            val peer = item.peerName.ifBlank { locale.text("附近设备", "Nearby device") }
+            HistoryEntry(time(item.startedAt), item.filename, item.mimeType,
+                locale.text("来自 $peer", "From $peer") + " · ${formatByteSize(item.totalBytes)}", incomingStatus(item.status, locale))
+        }
+        (sent + received).sortedByDescending { it.time }
+    }
     SectionTitle(locale.text("传输记录", "Transfers"))
-    if (state.transfers.isEmpty()) EmptyPane(R.drawable.gd_clock, locale.text("暂无传输记录", "No transfers yet"),
+    if (records.isEmpty()) EmptyPane(R.drawable.gd_clock, locale.text("暂无传输记录", "No transfers yet"),
         locale.text("发送或接收文件后，可以在这里查看结果。", "Send or receive a file to see its status here."))
-    state.transfers.forEach { item ->
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+    records.forEach { item ->
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             FileGlyph(item.filename, item.mimeType)
-            Column {
-                DetailText(item.filename, Colors.Ink)
-                val direction = if (item.direction == "send") locale.text("发送给", "To") else locale.text("来自", "From")
-                DetailText("$direction ${item.peerName} · ${formatByteSize(item.totalBytes)} · ${transferStatus(item.status, locale)}")
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(item.filename, color = Colors.Ink, fontSize = 18.sp, fontWeight = FontWeight.Medium,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                DetailText(item.detail)
+                DetailText(item.status, Colors.Ink)
+            }
+            if (item.delivery != null && (item.delivery.canCheckReceipt || item.delivery.isCheckingReceipt)) {
+                ReceiptCheckAction(item.delivery, locale, checkReceipt)
             }
         }
     }
 }
 
-private fun transferStatus(status: String, locale: AppLocale): String = when (status) {
-    "pending_approval" -> locale.text("已送达，等待对方确认", "Delivered, awaiting approval")
-    "completed", "saved", "approved" -> locale.text("已保存", "Saved")
+private fun incomingStatus(status: String, locale: AppLocale): String = when (status) {
+    "pending_approval" -> locale.text("等待你确认", "Awaiting your decision")
+    "completed" -> locale.text("已送达", "Delivered")
+    "saved", "approved" -> locale.text("已保存", "Saved")
     "rejected" -> locale.text("已拒绝", "Declined")
     "failed" -> locale.text("传输失败", "Transfer failed")
     else -> locale.text("等待接收回执", "Awaiting receipt")

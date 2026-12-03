@@ -186,6 +186,9 @@ func TestSendRequiresMatchingReceipt(t *testing.T) {
 		wantVerified bool
 	}{
 		{"pending", func(*model.TransferRecord) {}, true},
+		{"legacy completed is delivery only", func(r *model.TransferRecord) { r.Status = "completed" }, true},
+		{"immediate decision is not a separate receipt", func(r *model.TransferRecord) { r.Status, r.RecipientDecision = "completed", "saved" }, true},
+		{"wrong pairing", func(r *model.TransferRecord) { r.SessionID = "another-session" }, false},
 		{"missing digest", func(r *model.TransferRecord) { r.SHA256 = "" }, false},
 		{"different digest", func(r *model.TransferRecord) { r.SHA256 = strings.Repeat("0", 64) }, false},
 		{"unverified", func(r *model.TransferRecord) { r.SHA256Verified = false }, false},
@@ -207,8 +210,68 @@ func TestSendRequiresMatchingReceipt(t *testing.T) {
 			}))
 			defer srv.Close()
 			got, err := mgr.SendFile(t.Context(), SendParams{TargetURL: srv.URL, SessionID: "paired-test", SessionToken: "test-fixture", Filename: "notes.txt", Content: payload})
-			if (err == nil) != test.wantVerified || got.SHA256Verified != test.wantVerified {
+			if (err == nil) != test.wantVerified || got.SHA256Verified != test.wantVerified || got.RecipientDecision != "" {
 				t.Fatalf("verified %v error %v", got.SHA256Verified, err)
+			}
+		})
+	}
+}
+
+func TestEmptyFileReceiptRequiresExplicitByteCounts(t *testing.T) {
+	sum := sha256.Sum256(nil)
+	digest := hex.EncodeToString(sum[:])
+	for _, tc := range []struct {
+		counts string
+		valid  bool
+	}{
+		{``, false},
+		{`,"bytes_sent":0`, false},
+		{`,"total_bytes":0`, false},
+		{`,"bytes_sent":0,"total_bytes":null`, false},
+		{`,"bytes_sent":0,"total_bytes":0`, true},
+	} {
+		body := fmt.Sprintf(`{"transfer_id":"empty","sha256_verified":true,"sha256":%q%s}`, digest, tc.counts)
+		if _, valid := readVerifiedReceipt(strings.NewReader(body), digest, 0); valid != tc.valid {
+			t.Errorf("explicit counts %q: valid=%v", tc.counts, valid)
+		}
+	}
+}
+
+func TestReceiptDecisionMustBelongToTheDeliveredFile(t *testing.T) {
+	payload := []byte("sample")
+	sum := sha256.Sum256(payload)
+	delivered := model.TransferRecord{TransferID: "receiver-own-id", SessionID: "pair", Status: "pending_approval", SHA256Verified: true, SHA256: hex.EncodeToString(sum[:]), TotalBytes: 6, BytesSent: 6}
+	for name, modify := range map[string]func(*model.TransferRecord){
+		"different file":       func(r *model.TransferRecord) { r.TransferID = "other" },
+		"different pairing":    func(r *model.TransferRecord) { r.SessionID = "other" },
+		"missing pairing":      func(r *model.TransferRecord) { r.SessionID = "" },
+		"different checksum":   func(r *model.TransferRecord) { r.SHA256 = strings.Repeat("c", 64) },
+		"different size":       func(r *model.TransferRecord) { r.TotalBytes++ },
+		"conflicting decision": func(r *model.TransferRecord) { r.RecipientDecision = "rejected" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			other := delivered
+			other.Status = "completed"
+			modify(&other)
+			peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost {
+					json.NewEncoder(w).Encode(delivered)
+				} else {
+					json.NewEncoder(w).Encode(other)
+				}
+			}))
+			defer peer.Close()
+			mgr := NewManager(Options{DownloadsDir: t.TempDir(), StagingDir: t.TempDir()})
+			rec, err := mgr.SendFile(t.Context(), SendParams{TargetURL: peer.URL, SessionID: delivered.SessionID, SessionToken: "fixture", Content: payload})
+			if err != nil {
+				t.Fatal(err)
+			}
+			session := model.GazeSession{TargetURL: peer.URL, Status: "locked", SessionID: delivered.SessionID, SessionToken: "fixture"}
+			if _, err := mgr.RefreshReceipt(t.Context(), rec, session); err == nil {
+				t.Fatal("accepted unrelated decision")
+			}
+			if original, ok := mgr.Get(rec.TransferID); !ok || original.Status != "pending_approval" || original.RecipientDecision != "" {
+				t.Fatal("lost last confirmed delivery")
 			}
 		})
 	}

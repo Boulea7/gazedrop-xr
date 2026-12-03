@@ -114,13 +114,30 @@ export class GazeDropDaemonClient {
     file: File
     peer_id: string
     session_id?: string
+    transfer_id?: string
     require_consent?: boolean
-  }): Promise<TransferRecord> {
+  }, onUpload?: (loaded: number, total?: number) => void): Promise<TransferRecord> {
     const form = new FormData()
     form.append('file', params.file)
     form.append('peer_id', params.peer_id)
     if (params.session_id) form.append('session_id', params.session_id)
+    if (params.transfer_id) form.append('transfer_id', params.transfer_id)
     if (params.require_consent) form.append('require_consent', 'true')
+    if (onUpload && typeof XMLHttpRequest !== 'undefined') {
+      const url = this.endpoint('/api/v1/beam/file')
+      return new Promise((resolve, reject) => {
+        const request = new XMLHttpRequest()
+        request.open('POST', url)
+        request.responseType = 'json'
+        request.upload.onprogress = (event) => onUpload(event.loaded, event.lengthComputable ? event.total : undefined)
+        request.onload = () => {
+          if (request.responseURL === url && request.status >= 200 && request.status < 300 && request.response) resolve(request.response)
+          else reject(new Error('The local transfer request did not return a receipt.'))
+        }
+        request.onerror = request.onabort = request.ontimeout = () => reject(new Error('Local transfer connection interrupted.'))
+        request.send(form)
+      })
+    }
     return this.requestJson<TransferRecord>('/api/v1/beam/file', {
       method: 'POST',
       body: form,

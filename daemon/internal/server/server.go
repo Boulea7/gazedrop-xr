@@ -692,14 +692,15 @@ func (s *Server) ensureOutboundSession(ctx context.Context, peerID, targetURL, s
 
 func (s *Server) handleBeamFile(w http.ResponseWriter, r *http.Request) {
 	var (
-		peerID    string
-		targetURL string
-		sessionID string
-		filePath  string
-		filename  string
-		mimeType  string
-		kind      string
-		content   []byte
+		transferID string
+		peerID     string
+		targetURL  string
+		sessionID  string
+		filePath   string
+		filename   string
+		mimeType   string
+		kind       string
+		content    []byte
 	)
 
 	ct := strings.ToLower(r.Header.Get("Content-Type"))
@@ -708,6 +709,7 @@ func (s *Server) handleBeamFile(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "invalid multipart beam request: "+err.Error())
 			return
 		}
+		transferID = r.FormValue("transfer_id")
 		peerID = r.FormValue("peer_id")
 		targetURL = r.FormValue("target_url")
 		sessionID = r.FormValue("session_id")
@@ -732,6 +734,7 @@ func (s *Server) handleBeamFile(w http.ResponseWriter, r *http.Request) {
 		mimeType = firstNonEmpty(r.FormValue("mime"), hdr.Header.Get("Content-Type"))
 	} else {
 		var req struct {
+			TransferID    string `json:"transfer_id"`
 			PeerID        string `json:"peer_id"`
 			TargetURL     string `json:"target_url"`
 			SessionID     string `json:"session_id"`
@@ -746,6 +749,7 @@ func (s *Server) handleBeamFile(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "invalid beam file JSON: "+err.Error())
 			return
 		}
+		transferID = req.TransferID
 		peerID = req.PeerID
 		targetURL = req.TargetURL
 		sessionID = req.SessionID
@@ -785,6 +789,7 @@ func (s *Server) handleBeamFile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rec, err := s.Transfer.SendFile(r.Context(), transfer.SendParams{
+		TransferID:   transferID,
 		TargetURL:    resolvedURL,
 		PeerID:       firstNonEmpty(peerCard.PeerID, sess.PeerID),
 		PeerName:     firstNonEmpty(peerCard.DisplayName, sess.PeerName),
@@ -799,7 +804,14 @@ func (s *Server) handleBeamFile(w http.ResponseWriter, r *http.Request) {
 		Content:      content,
 	})
 	if err != nil {
-		writeError(w, http.StatusBadGateway, err.Error())
+		status := http.StatusBadGateway
+		switch {
+		case errors.Is(err, transfer.ErrInvalidTransferID):
+			status = http.StatusBadRequest
+		case errors.Is(err, transfer.ErrTransferIDInUse):
+			status = http.StatusConflict
+		}
+		writeError(w, status, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, rec)
@@ -996,13 +1008,21 @@ func (s *Server) handleGetTransfer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if rec.Direction == "send" && rec.Status == "pending_approval" {
-		if session, ok := s.Handshake.Get(rec.SessionID); ok {
+		if session, ok := s.Handshake.Get(rec.SessionID); ok && session.Status == "locked" {
 			// Polling an older or offline peer never implies that a transfer was accepted.
 			ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 			defer cancel()
 			if updated, err := s.Transfer.RefreshReceipt(ctx, rec, session); err == nil {
 				rec = updated
+			} else {
+				// Another poll may have received a final decision while this request was in flight.
+				rec, _ = s.Transfer.Get(id)
+				if rec.Status == "pending_approval" {
+					rec.ReceiptCheck = "unavailable"
+				}
 			}
+		} else {
+			rec.ReceiptCheck = "pairing_expired"
 		}
 	}
 	writeJSON(w, http.StatusOK, rec)

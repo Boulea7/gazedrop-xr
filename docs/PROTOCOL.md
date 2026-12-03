@@ -256,11 +256,20 @@ Accepts either raw streaming bytes (`Content-Type: application/octet-stream` or 
 
 ### 4.3 Integrity, Filename Sanitization & Filesystem Safety
 
-- Receipts carry the calculated SHA-256 and the byte count. The receiver sets `sha256_verified` only after comparing a supplied digest. The sender checks the digest, flag, byte counts and delivery status before showing a verified receipt.
-- The sender queries `GET /api/v1/transfers/{id}/receipt` with the original pairing and the transfer ID from the initial receiver response. The response includes the decision (`pending_approval`, `completed`, or `rejected`) and omits private paths. In the companion UI, polling the local `GET /api/v1/transfers/{id}` route refreshes that decision. An offline or older receiver leaves the last confirmed delivery state in place.
+- The receiver sets `sha256_verified` after comparing its calculated SHA-256 with the supplied digest. A verified delivery requires a matching digest, an affirmative verification flag and explicit `bytes_sent` and `total_bytes` matching the source length, including zero for an empty file.
 - **SHA-256 Integrity**: If an expected SHA-256 is provided and does not match the received bytes, the receiver MUST delete the staged `.part` file, emit `transfer.failed`, and return `422 Unprocessable Entity`.
 - **Path Traversal Prevention (`SanitizeFilename`)**: Implementations MUST normalize `\` to `/`, take `filepath.Base`, strip control characters (`< 0x20`, `0x7F`), `/`, `\`, `:`, truncate to `180` bytes, strip leading `.` characters, and fall back to a safe timestamped name (`gazedrop-<unix>.bin`, `clipboard-<unix>.txt`, `screenshot-<unix>.png`) if empty, `.`, or `..`.
 - **Atomic Staging & Collision Protection**: Incoming bytes MUST stage in a uniquely named private `.part` file in `~/.gazedrop/staging/` (`0o600` in `0o700` dir) before moving to `~/Downloads/GazeDrop/`. Existing files MUST NOT be overwritten; collisions append ` (1)`, ` (2)`, etc. before the file extension.
+
+### 4.4 Companion progress and recipient decisions
+
+An owner may pass `transfer_id` to `POST /api/v1/beam/file` as a JSON field or multipart form field. The daemon generates an ID when omitted. A supplied ID must match `[A-Za-z0-9_-]{1,64}`. An invalid ID returns HTTP `400`. An ID already present in this daemon returns `409` and preserves the original transfer. Use the local ID to follow its WebSocket events or refresh its record, including when two windows send identically named files.
+
+Uploading a form to the local daemon stages the browser's file for sending. Outbound `transfer.progress` reports the bytes read for the peer request. `pending_approval` means the peer has verified and staged the file. A legacy receiver can return `completed` on the initial upload. This confirms delivery when the digest and lengths match. The recipient's decision remains unknown.
+
+For a staged file the sender queries `GET /api/v1/transfers/{id}/receipt` using the original pairing and the **receiver's ID** from the upload response. The receiver omits private paths. After a local save succeeds or the owner rejects the offer, its `recipient_decision` is `saved` or `rejected`. A sender can also establish that decision with an older receiver by following a verified `pending_approval` with a `completed` or `rejected` receipt matching the receiver ID, pairing ID, digest and both byte counts. A transfer marked `failed` records an error during transfer or verification.
+
+The local `GET /api/v1/transfers/{id}` refreshes pending outbound receipts. If this lookup fails, the record retains its last confirmed state. The response adds `receipt_check` with `unavailable` when a receiver or valid receipt cannot be reached, or `pairing_expired` when the original local pairing has expired or closed. A successful lookup omits `receipt_check`. Older daemons may omit either optional field.
 
 ---
 
@@ -457,12 +466,12 @@ GazeDrop XR enforces a strict **Zero Silent Execution** security boundary for al
 | `GET /api/v1/gaze/sessions` | `200` | `{ sessions }` (active non-expired sessions, `session_token` omitted) |
 | `POST /api/v1/gaze/lock` | `200` | `{ peer_id?, target_url?, ttl_seconds?, auto_confirm?: true }` -> `GazeSession` |
 | `DELETE /api/v1/gaze/sessions/{id}` | `200` | Immediately revoke active session -> `{ ok: true, session }` |
-| `POST /api/v1/beam/file` | `200` | Outbound file/text beam (JSON or `multipart/form-data`) -> `TransferRecord` |
+| `POST /api/v1/beam/file` | `200` | Outbound file/text beam with optional `transfer_id` (JSON or `multipart/form-data`) -> `TransferRecord` |
 | `POST /api/v1/beam/clipboard` | `200` | Outbound clipboard beam -> `TransferRecord` |
 | `POST /api/v1/capsule/pack` | `200` | Pack & redact workspace into `ContextCapsule` |
 | `POST /api/v1/beam/capsule` | `200` | Pack (if needed) & beam capsule to peer's Consent Gate -> `{ sent, session, capsule, remote_inbox_item }` |
 | `GET /api/v1/transfers` | `200` | `{ transfers }` sorted newest first |
-| `GET /api/v1/transfers/{id}` | `200` | Single `TransferRecord` |
+| `GET /api/v1/transfers/{id}` | `200` | Local `TransferRecord` with the latest available recipient decision |
 | `GET /api/v1/transfers/{id}/download` | `200` | Stream saved received file as attachment |
 | `GET /api/v1/inbox` | `200` | `{ items, pending_count }` (supports `?status=pending_approval\|saved\|dispatched\|rejected`) |
 | `POST /api/v1/inbox/{id}/approve` | `200` | `{ action?: "save"\|"dispatch", target_agent? }` -> `InboxItem` |
@@ -478,7 +487,7 @@ All messages use the `WsEvent` JSON envelope (`{ "type": string, "timestamp": RF
 | `snapshot` | Sent immediately upon WebSocket connect: `{ self, peers, sessions, inbox, transfers }` |
 | `peer.updated` / `peer.lost` | `IdentityCard` on mDNS/announce upsert or `PeerTTL` expiration |
 | `gaze_lock.pending` / `gaze_lock.established` / `gaze_lock.closed` | `GazeSession` across handshake init, confirm, and revocation |
-| `transfer.started` / `transfer.progress` / `transfer.completed` / `transfer.failed` | `TransferRecord` (progress throttled at `>= 100ms` intervals) |
+| `transfer.started` / `transfer.progress` / `transfer.completed` / `transfer.failed` | `TransferRecord` with the local ID and byte counts. Stream progress is throttled to 100 ms intervals with a final outbound byte update. `transfer.completed` can carry `pending_approval`. Read `status` and `recipient_decision` for the outcome. |
 | `inbox.pending_approval` / `inbox.approved` / `inbox.dispatched` / `inbox.rejected` | `InboxItem` driving the `+40dp Z` Holographic Consent Gate |
 | `scan.completed` | `KiroshiScanResult` emitted upon successful `POST /api/v1/scan/analyze` |
 

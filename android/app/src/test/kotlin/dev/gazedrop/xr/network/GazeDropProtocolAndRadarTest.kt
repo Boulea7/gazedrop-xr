@@ -28,7 +28,7 @@ class GazeDropProtocolAndRadarTest {
         assertNull(shared.activeSessionForSelected)
         assertNull(shared.confirmedSessionId)
         assertFalse(shared.peers.single().isSelected)
-        assertFalse(shared.beamArc.active)
+        assertFalse(shared.isUploading)
         assertEquals(session, shared.copy(selectedPeerId = peer.peerId).activeSessionForSelected)
         assertEquals(2L, shared.beginSystemShare().systemShareRevision)
     }

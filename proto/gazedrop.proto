@@ -122,6 +122,10 @@ message TransferRecord {
   string error = 18;
   string started_at = 19;
   string completed_at = 20;
+  // Set after the receiver saves the file or rejects the offer. Older peers omit it.
+  optional string recipient_decision = 21; // saved | rejected
+  // Only a local GET /transfers/{id} can attach a temporary receipt lookup result.
+  optional string receipt_check = 22; // unavailable | pairing_expired
 }
 
 // Consent-Gated Inbox Item (Capsule or File awaiting explicit receiver approval)

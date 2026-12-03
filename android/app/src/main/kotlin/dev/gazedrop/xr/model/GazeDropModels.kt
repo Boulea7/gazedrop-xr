@@ -177,6 +177,7 @@ data class TransferRecord(
     val sha256Verified: Boolean = false,
     val savedPath: String = "",
     val status: String = "pending",
+    val recipientDecision: String? = null,
     val error: String = "",
     val startedAt: String = "",
     val completedAt: String = "",
@@ -232,22 +233,6 @@ data class RadarPeerPlacement(
     val session: GazeSession?,
     val isSelected: Boolean,
     val isLocked: Boolean,
-)
-
-data class BeamArcState(
-    val active: Boolean = false,
-    val targetPeerId: String = "",
-    val targetPeerName: String = "",
-    val payloadLabel: String = "",
-    val isCapsule: Boolean = false,
-    val progress: Float = 0f,
-    val speedMbps: Double = 0.0,
-    val bytesSent: Long = 0L,
-    val totalBytes: Long = 0L,
-    val completedSha256: String = "",
-    val verifiedReceipt: Boolean = false,
-    val receiptId: String? = null,
-    val errorMessage: String? = null,
 )
 
 data class SpatialTrackingSnapshot(
@@ -311,8 +296,10 @@ data class GazeDropUiState(
     val systemShareRevision: Long = 0,
     val clipboardPreview: String = "",
     val requireReceiverConsentOnFile: Boolean = true,
-    val beamArc: BeamArcState = BeamArcState(),
+    val currentAttemptId: String? = null,
+    val outgoingDeliveries: List<OutgoingDelivery> = emptyList(),
     val transfers: List<TransferRecord> = emptyList(),
+    val incomingProgress: List<IncomingFileProgress> = emptyList(),
     val inbox: List<InboxItem> = emptyList(),
     val selectedDispatchAgent: String = "claude-code",
     val tracking: SpatialTrackingSnapshot = SpatialTrackingSnapshot(),
@@ -332,7 +319,38 @@ data class GazeDropUiState(
     val activeSessionForSelected: GazeSession?
         get() = selectedPeer?.let { sessions[it.peer.peerId] }
 
-    fun beginSystemShare() = copy(
+    val currentOutgoing: OutgoingDelivery?
+        get() = outgoingDeliveries.firstOrNull { it.attemptId == currentAttemptId }
+
+    val isUploading: Boolean
+        get() = outgoingDeliveries.any { it.isUploading }
+
+    val outgoingHistory: List<OutgoingDelivery>
+        get() {
+            val older = transfers.filter { record ->
+                record.direction == "send" && outgoingDeliveries.none { it.matchesHistory(record) }
+            }
+            return outgoingDeliveries + older.map { it.toOutgoingHistory() }
+        }
+
+    internal fun updateOutgoing(attemptId: String, change: (OutgoingDelivery) -> OutgoingDelivery) = copy(
+        outgoingDeliveries = outgoingDeliveries.map { if (it.attemptId == attemptId) change(it) else it }
+            .filterIndexed { index, delivery -> index < 64 || delivery.awaitsDecision },
+    )
+
+    internal fun startOutgoing(delivery: OutgoingDelivery): GazeDropUiState = copy(
+        currentAttemptId = delivery.attemptId,
+        outgoingDeliveries = listOf(delivery) + outgoingDeliveries.map { it.copy(canRetry = false) }
+            .filterIndexed { index, prior -> index < 63 || prior.awaitsDecision },
+        bannerMessage = null, bannerIsError = false,
+    )
+
+    internal fun clearOutgoingFocus() = copy(
+        currentAttemptId = null,
+        outgoingDeliveries = outgoingDeliveries.map { if (it.canRetry) it.copy(canRetry = false) else it },
+    )
+
+    fun beginSystemShare() = clearOutgoingFocus().copy(
         systemShareRevision = systemShareRevision + 1,
         pickedFile = null,
         selectedPeerId = null,
@@ -340,15 +358,9 @@ data class GazeDropUiState(
         confirmedSessionId = null,
         deepLinkPendingPeer = null,
         lockPhase = GazeLockPhase.IDLE,
-        beamArc = BeamArcState(),
         bannerMessage = null,
         bannerIsError = false,
     )
-
-    val currentOutgoingReceipt: TransferRecord?
-        get() = beamArc.receiptId?.takeIf { beamArc.verifiedReceipt && !beamArc.active }?.let { id ->
-            transfers.firstOrNull { it.transferId == id && it.direction == "send" && it.peerId == beamArc.targetPeerId }
-        }
 
     val pendingConsentItems: List<InboxItem>
         get() = inbox.filter { it.status == "pending_approval" }

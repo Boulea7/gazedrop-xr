@@ -9,6 +9,7 @@ import dev.gazedrop.xr.model.CapsuleSender
 import dev.gazedrop.xr.model.GazeSession
 import dev.gazedrop.xr.model.IdentityCard
 import dev.gazedrop.xr.model.InboxItem
+import dev.gazedrop.xr.model.IncomingFileProgress
 import dev.gazedrop.xr.model.TransferRecord
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
@@ -48,16 +49,18 @@ class LocalPeerReceiverServer internal constructor(
     private val selfProvider: () -> IdentityCard,
     private val onSessionEstablished: (GazeSession) -> Unit,
     private val onIncomingConsentItem: (InboxItem) -> Unit,
+    private val onIncomingProgress: (String, IncomingFileProgress?) -> Unit = { _, _ -> },
 ) {
     constructor(
         context: Context,
         selfProvider: () -> IdentityCard,
         onSessionEstablished: (GazeSession) -> Unit,
         onIncomingConsentItem: (InboxItem) -> Unit,
+        onIncomingProgress: (String, IncomingFileProgress?) -> Unit = { _, _ -> },
     ) : this(
         File(context.cacheDir, "gazedrop_pending"),
         { file, record -> saveDownload(context, file, record) },
-        selfProvider, onSessionEstablished, onIncomingConsentItem,
+        selfProvider, onSessionEstablished, onIncomingConsentItem, onIncomingProgress,
     )
 
     private data class ActiveInboundSession(
@@ -120,7 +123,7 @@ class LocalPeerReceiverServer internal constructor(
         val location = runCatching { publishDownload(pending.file, pending.record) }.getOrNull() ?: return null
         pendingFiles.remove(itemId)
         staging.discard(pending.file)
-        receipts.computeIfPresent(itemId) { _, previous -> previous.copy(status = "completed") }
+        receipts.computeIfPresent(itemId) { _, previous -> previous.copy(status = "completed", recipientDecision = "saved") }
         return location
     }
 
@@ -128,7 +131,7 @@ class LocalPeerReceiverServer internal constructor(
     fun rejectLocalFile(itemId: String) {
         val pending = pendingFiles.remove(itemId) ?: return
         staging.discard(pending.file)
-        receipts.computeIfPresent(itemId) { _, previous -> previous.copy(status = "rejected") }
+        receipts.computeIfPresent(itemId) { _, previous -> previous.copy(status = "rejected", recipientDecision = "rejected") }
     }
 
     private fun handleClient(socket: Socket) {
@@ -364,11 +367,18 @@ class LocalPeerReceiverServer internal constructor(
         val itemId = "hdf-${UUID.randomUUID()}"
         val stagedFile = runCatching { staging.reserve(contentLength) }.getOrNull()
             ?: return writeJsonResponse(output, 507, """{"error":"pending_storage_full"}""")
+        val progress = IncomingFileProgress(itemId, sessionId, safeName, mime, session.peerName, 0, contentLength)
         val actualSha = try {
-            stagedFile.outputStream().use { FileTransferWire.copyAndHash(input, it, contentLength) }
+            stagedFile.outputStream().use { file ->
+                FileTransferWire.copyAndHash(input, file, contentLength) { count ->
+                    onIncomingProgress(itemId, progress.copy(bytesReceived = count))
+                }
+            }
         } catch (err: IOException) {
             staging.discard(stagedFile)
             return writeJsonResponse(output, 400, """{"error":"incomplete_upload"}""")
+        } finally {
+            onIncomingProgress(itemId, null)
         }
         if (!actualSha.equals(expectedSha, ignoreCase = true)) {
             staging.discard(stagedFile)
@@ -428,6 +438,7 @@ class LocalPeerReceiverServer internal constructor(
             put("sha256", record.sha256)
             put("sha256_verified", record.sha256Verified)
             put("status", record.status)
+            record.recipientDecision?.let { put("recipient_decision", it) }
         }
         writeJsonResponse(output, 200, json.toString())
     }

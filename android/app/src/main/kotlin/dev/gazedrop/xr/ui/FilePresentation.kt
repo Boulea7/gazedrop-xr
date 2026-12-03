@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -36,7 +35,6 @@ import androidx.compose.ui.unit.sp
 import com.pico.spatial.ui.design.Text
 import dev.gazedrop.xr.R
 import dev.gazedrop.xr.model.AppLocale
-import dev.gazedrop.xr.model.GazeDropUiState
 import dev.gazedrop.xr.model.PickedLocalFile
 import dev.gazedrop.xr.platform.loadPickedPreview
 import dev.gazedrop.xr.ui.theme.GazeDropPalette as Colors
@@ -112,51 +110,5 @@ internal fun FileSelection(
             }
             FileAction(locale.text("更换", "Change"), choose, enabled = enabled, icon = R.drawable.gd_refresh_cw)
         }
-    }
-}
-
-@Composable
-internal fun DeliveryProgress(state: GazeDropUiState) {
-    val arc = state.beamArc
-    if (!arc.active && !arc.verifiedReceipt) return
-    val locale = state.locale
-    val record = state.currentOutgoingReceipt
-    val decided = record?.status in setOf("saved", "completed", "rejected")
-    val percentage = (arc.progress * 100).toInt().coerceIn(0, 100)
-    val steps = listOf(
-        locale.text("配对", "Paired") to true,
-        locale.text("发送", "Upload") to arc.verifiedReceipt,
-        locale.text("送达", "Delivered") to arc.verifiedReceipt,
-        locale.text("接收", "Decision") to decided,
-    )
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Colors.Inset).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(arc.payloadLabel, color = Colors.Ink, fontSize = 17.sp, fontWeight = FontWeight.Medium,
-                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            if (arc.active && arc.totalBytes > 0) DetailText("$percentage%")
-        }
-        if (arc.active) {
-            Box(Modifier.fillMaxWidth().height(5.dp).clip(CircleShape).background(Colors.Line)) {
-                if (percentage > 0) Box(Modifier.fillMaxWidth(percentage / 100f).height(5.dp).background(Colors.Accent))
-            }
-        }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            steps.forEachIndexed { index, (label, done) ->
-                val declined = index == 3 && record?.status == "rejected"
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (done && !declined) Glyph(R.drawable.gd_check_circle, 17.dp, Colors.Accent)
-                    else Glyph(R.drawable.gd_clock, 17.dp, if (declined) Colors.Error else Colors.Secondary)
-                    Text(label, color = if (declined) Colors.Error else Colors.Secondary, fontSize = 14.sp)
-                }
-            }
-        }
-        DetailText(when {
-            arc.active && arc.totalBytes == 0L -> locale.text("正在准备文件…", "Preparing file…")
-            arc.active -> locale.text("发送给 ${arc.targetPeerName}", "Sending to ${arc.targetPeerName}")
-            record?.status == "rejected" -> locale.text("对方已拒绝，文件未保存。", "The recipient declined the file.")
-            decided -> locale.text("对方已保存文件。", "The recipient saved the file.")
-            else -> locale.text("文件已送达，等待接收方决定。", "Delivered. Waiting for the recipient.")
-        })
     }
 }

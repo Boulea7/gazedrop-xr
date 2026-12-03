@@ -113,6 +113,7 @@ type ReceiveParams struct {
 
 // SendParams holds parameters for an outbound file/clipboard transfer.
 type SendParams struct {
+	TransferID   string
 	TargetURL    string
 	PeerID       string
 	PeerName     string
@@ -129,6 +130,11 @@ type SendParams struct {
 
 var transferIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
+var (
+	ErrInvalidTransferID = errors.New("invalid transfer identifier")
+	ErrTransferIDInUse   = errors.New("transfer identifier already in use")
+)
+
 // beginReceive reserves the transfer ID before exposing a private staging file.
 func (m *Manager) beginReceive(params ReceiveParams) (model.TransferRecord, *os.File, time.Time, error) {
 	var zero model.TransferRecord
@@ -141,7 +147,7 @@ func (m *Manager) beginReceive(params ReceiveParams) (model.TransferRecord, *os.
 		tid = newTransferID()
 	}
 	if !transferIDPattern.MatchString(tid) {
-		return zero, nil, started, errors.New("invalid transfer identifier")
+		return zero, nil, started, ErrInvalidTransferID
 	}
 	if err := os.MkdirAll(m.opts.StagingDir, 0o700); err != nil {
 		return zero, nil, started, err
@@ -149,7 +155,7 @@ func (m *Manager) beginReceive(params ReceiveParams) (model.TransferRecord, *os.
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if _, exists := m.records[tid]; exists {
-		return zero, nil, started, errors.New("transfer identifier already in use")
+		return zero, nil, started, ErrTransferIDInUse
 	}
 	f, err := os.CreateTemp(m.opts.StagingDir, "gazedrop-*.part")
 	if err != nil {
@@ -180,6 +186,7 @@ func (m *Manager) awaitApproval(rec model.TransferRecord, digest, expected strin
 	updateProgressMetrics(&rec, started, time.Now().UTC())
 	rec.Percent = 100
 	m.putRecord(rec)
+	m.publish("transfer.completed", rec)
 	if m.opts.OnPendingFile != nil {
 		m.opts.OnPendingFile(rec, rec.Sigil, symbols)
 	}
@@ -225,11 +232,11 @@ func (m *Manager) ReceiveStream(params ReceiveParams, body io.Reader) (model.Tra
 				return fail(fmt.Errorf("write staging file: %w", wErr))
 			}
 			_, _ = hasher.Write(buf[:n])
+			rec.BytesSent = written
 
 			now := time.Now().UTC()
 			if now.Sub(lastEmit) >= 100*time.Millisecond {
 				lastEmit = now
-				rec.BytesSent = written
 				updateProgressMetrics(&rec, started, now)
 				m.putRecord(rec)
 				m.publish("transfer.progress", rec)
@@ -431,6 +438,7 @@ func (m *Manager) RejectPendingFile(transferID string) (model.TransferRecord, er
 		recPtr.StagingPath = ""
 	}
 	recPtr.Status = "rejected"
+	recPtr.RecipientDecision = "rejected"
 	recPtr.CompletedAt = model.NowRFC3339()
 	rec := *recPtr
 	m.mu.Unlock()
@@ -450,6 +458,7 @@ func (m *Manager) finalizeToDownloads(rec model.TransferRecord, stagingPath stri
 	rec.SavedPath = destPath
 	rec.StagingPath = ""
 	rec.Status = "completed"
+	rec.RecipientDecision = "saved"
 	rec.CompletedAt = model.NowRFC3339()
 	m.putRecord(rec)
 	m.publish("transfer.completed", rec)
@@ -477,6 +486,12 @@ func (m *Manager) SendFile(ctx context.Context, params SendParams) (model.Transf
 	baseURL := strings.TrimRight(strings.TrimSpace(params.TargetURL), "/")
 	if baseURL == "" || params.SessionID == "" || params.SessionToken == "" {
 		return model.TransferRecord{}, errors.New("a paired destination is required")
+	}
+	tid := params.TransferID
+	if tid == "" {
+		tid = newTransferID()
+	} else if !transferIDPattern.MatchString(tid) {
+		return model.TransferRecord{}, ErrInvalidTransferID
 	}
 
 	var (
@@ -528,7 +543,6 @@ func (m *Manager) SendFile(ctx context.Context, params SendParams) (model.Transf
 		mimeType = detectMime(safeName, kind)
 	}
 
-	tid := newTransferID()
 	started := time.Now().UTC()
 	rec := model.TransferRecord{
 		TransferID: tid,
@@ -548,35 +562,48 @@ func (m *Manager) SendFile(ctx context.Context, params SendParams) (model.Transf
 	if rec.PeerName == "" {
 		rec.PeerName = params.PeerID
 	}
-	m.putRecord(rec)
+	m.mu.Lock()
+	if _, exists := m.records[tid]; exists {
+		m.mu.Unlock()
+		return model.TransferRecord{}, ErrTransferIDInUse
+	}
+	initial := rec
+	m.records[tid] = &initial
+	m.mu.Unlock()
 	m.publish("transfer.started", rec)
 
 	pr := &progressReader{
 		r:        bodyReader,
-		started:  started,
+		total:    totalBytes,
 		lastEmit: started,
 		onUpdate: func(sent int64, now time.Time) {
 			m.mu.Lock()
+			defer m.mu.Unlock()
 			current := *m.records[tid]
 			if current.Status == "in_progress" {
 				current.BytesSent = sent
 				updateProgressMetrics(&current, started, now)
 				m.records[tid] = &current
-			}
-			m.mu.Unlock()
-			if current.Status == "in_progress" {
+				// A late reader update must not follow a failure that ended the request.
 				m.publish("transfer.progress", current)
 			}
 		},
 	}
+	fail := func(cause error) (model.TransferRecord, error) {
+		m.mu.Lock()
+		failed := *m.records[tid]
+		failed.Status = "failed"
+		failed.Error = cause.Error()
+		failed.CompletedAt = model.NowRFC3339()
+		m.records[tid] = &failed
+		m.mu.Unlock()
+		m.publish("transfer.failed", failed)
+		return failed, cause
+	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/api/v1/transfers/upload", pr)
 	if err != nil {
-		rec.Status = "failed"
-		rec.Error = err.Error()
-		m.putRecord(rec)
-		m.publish("transfer.failed", rec)
-		return rec, err
+		return fail(err)
 	}
 	req.ContentLength = totalBytes
 	if totalBytes == 0 {
@@ -603,36 +630,18 @@ func (m *Manager) SendFile(ctx context.Context, params SendParams) (model.Transf
 
 	resp, err := m.httpClient.Do(req)
 	if err != nil {
-		rec.Status = "failed"
-		rec.Error = err.Error()
-		rec.CompletedAt = model.NowRFC3339()
-		m.putRecord(rec)
-		m.publish("transfer.failed", rec)
-		return rec, fmt.Errorf("beam upload failed: %w", err)
+		return fail(fmt.Errorf("beam upload failed: %w", err))
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		err = fmt.Errorf("peer rejected transfer (HTTP %d)", resp.StatusCode)
-		rec.Status = "failed"
-		rec.Error = err.Error()
-		rec.CompletedAt = model.NowRFC3339()
-		m.putRecord(rec)
-		m.publish("transfer.failed", rec)
-		return rec, err
+		return fail(fmt.Errorf("peer rejected transfer (HTTP %d)", resp.StatusCode))
 	}
 
-	var remoteReceipt model.TransferRecord
-	err = json.NewDecoder(io.LimitReader(resp.Body, 64*1024)).Decode(&remoteReceipt)
-	if err != nil || !validReceipt(remoteReceipt, shaHex, totalBytes) ||
+	remoteReceipt, verified := readVerifiedReceipt(resp.Body, shaHex, totalBytes)
+	if !verified || (remoteReceipt.SessionID != "" && remoteReceipt.SessionID != params.SessionID) ||
 		(remoteReceipt.Status != "pending_approval" && remoteReceipt.Status != "completed") {
-		err = errors.New("peer did not provide a verified transfer receipt")
-		rec.Status = "failed"
-		rec.Error = err.Error()
-		rec.CompletedAt = model.NowRFC3339()
-		m.putRecord(rec)
-		m.publish("transfer.failed", rec)
-		return rec, err
+		return fail(errors.New("peer did not provide a verified transfer receipt"))
 	}
 	if remoteReceipt.Status == "pending_approval" {
 		m.mu.Lock()
@@ -655,8 +664,20 @@ func (m *Manager) SendFile(ctx context.Context, params SendParams) (model.Transf
 	return rec, nil
 }
 
-func validReceipt(receipt model.TransferRecord, digest string, size int64) bool {
-	return transferIDPattern.MatchString(receipt.TransferID) && receipt.SHA256Verified &&
+func readVerifiedReceipt(body io.Reader, digest string, size int64) (model.TransferRecord, bool) {
+	// An omitted byte count cannot prove delivery of an empty file.
+	var wire struct {
+		model.TransferRecord
+		Sent  *int64 `json:"bytes_sent"`
+		Total *int64 `json:"total_bytes"`
+	}
+	err := json.NewDecoder(io.LimitReader(body, 64*1024)).Decode(&wire)
+	if err != nil || wire.Sent == nil || wire.Total == nil {
+		return model.TransferRecord{}, false
+	}
+	receipt := wire.TransferRecord
+	receipt.BytesSent, receipt.TotalBytes = *wire.Sent, *wire.Total
+	return receipt, transferIDPattern.MatchString(receipt.TransferID) && receipt.SHA256Verified &&
 		strings.EqualFold(receipt.SHA256, digest) && receipt.BytesSent == size && receipt.TotalBytes == size
 }
 
@@ -684,17 +705,26 @@ func (m *Manager) RefreshReceipt(ctx context.Context, rec model.TransferRecord, 
 	if resp.StatusCode != http.StatusOK {
 		return rec, errors.New("receipt unavailable on receiver")
 	}
-	var remote model.TransferRecord
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 64*1024)).Decode(&remote); err != nil ||
-		remote.TransferID != id || !validReceipt(remote, rec.SHA256, rec.TotalBytes) {
+	remote, verified := readVerifiedReceipt(resp.Body, rec.SHA256, rec.TotalBytes)
+	if !verified || remote.TransferID != id || remote.SessionID != session.SessionID {
 		return rec, errors.New("invalid receiver receipt")
 	}
-	if remote.Status == "pending_approval" {
-		return rec, nil
-	}
-	if remote.Status != "completed" && remote.Status != "rejected" {
+	var decision string
+	switch remote.Status {
+	case "pending_approval":
+		latest, _ := m.Get(rec.TransferID)
+		return latest, nil
+	case "completed":
+		decision = "saved"
+	case "rejected":
+		decision = "rejected"
+	default:
 		return rec, errors.New("unknown receiver decision")
 	}
+	if remote.RecipientDecision != "" && remote.RecipientDecision != decision {
+		return rec, errors.New("inconsistent receiver decision")
+	}
+	rec.RecipientDecision = decision
 	rec.Status = remote.Status
 	rec.CompletedAt = model.NowRFC3339()
 	m.mu.Lock()
@@ -752,7 +782,7 @@ func (m *Manager) publish(eventType string, payload any) {
 type progressReader struct {
 	r        io.Reader
 	sent     int64
-	started  time.Time
+	total    int64
 	lastEmit time.Time
 	onUpdate func(sent int64, now time.Time)
 }
@@ -762,7 +792,7 @@ func (p *progressReader) Read(b []byte) (int, error) {
 	if n > 0 {
 		p.sent += int64(n)
 		now := time.Now().UTC()
-		if now.Sub(p.lastEmit) >= 100*time.Millisecond {
+		if p.sent == p.total || now.Sub(p.lastEmit) >= 100*time.Millisecond {
 			p.lastEmit = now
 			if p.onUpdate != nil {
 				p.onUpdate(p.sent, now)

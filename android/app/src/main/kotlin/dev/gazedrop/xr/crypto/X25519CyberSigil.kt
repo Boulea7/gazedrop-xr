@@ -1,12 +1,15 @@
 package dev.gazedrop.xr.crypto
 
 import java.io.InputStream
+import java.io.IOException
 import java.math.BigInteger
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
+
+internal class FileSizeLimitExceeded : IOException("File exceeds the transfer size limit")
 
 /**
  * Pure RFC 7748 X25519 ECDH + GazeDrop v1 4-Symbol Cyber-Sigil derivation.
@@ -168,13 +171,16 @@ object X25519CyberSigil {
     fun sha256Hex(bytes: ByteArray): String =
         MessageDigest.getInstance("SHA-256").digest(bytes).toHexLower()
 
-    fun sha256Hex(input: InputStream): Pair<String, Long> {
+    fun sha256Hex(input: InputStream, maxBytes: Long = Long.MAX_VALUE, checkActive: () -> Unit = {}): Pair<String, Long> {
         val md = MessageDigest.getInstance("SHA-256")
         val buf = ByteArray(64 * 1024)
         var total = 0L
         while (true) {
+            checkActive()
             val read = input.read(buf)
-            if (read <= 0) break
+            if (read < 0) break
+            if (read == 0) throw IOException("Could not read the whole file")
+            if (read > maxBytes - total) throw FileSizeLimitExceeded()
             md.update(buf, 0, read)
             total += read
         }

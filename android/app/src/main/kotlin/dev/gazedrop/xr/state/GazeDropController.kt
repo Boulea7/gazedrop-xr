@@ -3,28 +3,34 @@ package dev.gazedrop.xr.state
 import android.content.Context
 import android.net.Uri
 import android.os.Build
+import dev.gazedrop.xr.crypto.FileSizeLimitExceeded
 import dev.gazedrop.xr.crypto.X25519CyberSigil
 import dev.gazedrop.xr.model.AppLocale
-import dev.gazedrop.xr.model.BeamArcState
 import dev.gazedrop.xr.model.DaemonConnectionState
+import dev.gazedrop.xr.model.DeliveryFailure
+import dev.gazedrop.xr.model.DeliveryPhase
 import dev.gazedrop.xr.model.GazeDropUiState
 import dev.gazedrop.xr.model.GazeLockPhase
 import dev.gazedrop.xr.model.GazeSession
 import dev.gazedrop.xr.model.IdentityCard
 import dev.gazedrop.xr.model.InboxItem
+import dev.gazedrop.xr.model.OutgoingDelivery
 import dev.gazedrop.xr.model.RadarPeerPlacement
 import dev.gazedrop.xr.model.TransferRecord
+import dev.gazedrop.xr.network.FileTransferWire
 import dev.gazedrop.xr.network.GazeDropApiClient
 import dev.gazedrop.xr.network.GazeDropJsonCodec
 import dev.gazedrop.xr.network.LanHostGuard
 import dev.gazedrop.xr.network.LocalPeerReceiverServer
 import dev.gazedrop.xr.network.NsdPeerDiscovery
+import dev.gazedrop.xr.network.ReceiptAccessEnded
 import dev.gazedrop.xr.platform.ActivityBridge
 import dev.gazedrop.xr.platform.LocalMediaProvider
 import java.io.File
 import java.io.IOException
 import java.net.Inet4Address
 import java.net.NetworkInterface
+import java.time.Duration
 import java.time.Instant
 import java.util.UUID
 import kotlin.math.PI
@@ -35,14 +41,20 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 object RadarLayoutEngine {
     fun buildPlacements(
@@ -140,6 +152,8 @@ class GazeDropController private constructor(context: Context) {
     private var discoveryJob: Job? = null
     private var pairingJob: Job? = null
     private var fileSelectionJob: Job? = null
+    private val receiptWakeups = mutableMapOf<String, Channel<Unit>>()
+    private val receiptSlots = Semaphore(3)
     private var selecting = false
     private var started = false
 
@@ -162,6 +176,18 @@ class GazeDropController private constructor(context: Context) {
                     _state.update { it.copy(inbox = listOf(item) + it.inbox.filterNot { prev -> prev.id == item.id }) }
                     item.transfer?.let(::recordTransfer)
                 }
+            }
+        },
+        onIncomingProgress = { id, progress ->
+            _state.update { cur ->
+                val items = cur.incomingProgress.toMutableList()
+                val index = items.indexOfFirst { it.transferId == id }
+                when {
+                    progress == null -> if (index >= 0) items.removeAt(index)
+                    index >= 0 -> items[index] = progress
+                    else -> items.add(progress)
+                }
+                cur.copy(incomingProgress = items)
             }
         },
     )
@@ -219,7 +245,7 @@ class GazeDropController private constructor(context: Context) {
         val sessions = cur.sessions.filter { (peer, session) -> list.any { it.peerId == peer } && session.isCurrent() }
         val placements = RadarLayoutEngine.buildPlacements(list, sessions, id)
         _state.update { it.copy(peers = placements, selectedPeerId = id, sessions = sessions,
-            confirmedSessionId = it.confirmedSessionId?.takeIf { code -> sessions[id]?.sessionId == code }) }
+            confirmedSessionId = it.confirmedSessionId?.takeIf { code -> sessions[id]?.sessionId == code }).withRetryAvailability() }
         val query = state.value.deepLinkPendingPeer ?: return
         val match = RadarLayoutEngine.matchDeepLinkPeer(list, query, query, query) ?: return
         _state.update { it.copy(deepLinkPendingPeer = null) }
@@ -227,19 +253,19 @@ class GazeDropController private constructor(context: Context) {
     }
 
     fun selectPeer(peerId: String) {
-        if (state.value.selectedPeerId == peerId || state.value.beamArc.active) return
+        if (state.value.selectedPeerId == peerId || state.value.isUploading) return
         pairingJob?.cancel()
-        _state.update { cur -> cur.copy(selectedPeerId = peerId, confirmedSessionId = null,
+        _state.update { cur -> cur.clearOutgoingFocus().copy(selectedPeerId = peerId, confirmedSessionId = null,
             lockPhase = GazeLockPhase.IDLE, bannerMessage = null, bannerIsError = false,
             peers = cur.peers.map { it.copy(isSelected = it.peer.peerId == peerId) }) }
     }
 
     fun lockPeerNow(peerId: String) {
-        if (pairingJob?.isActive == true) return
+        if (pairingJob?.isActive == true || state.value.isUploading) return
         val peer = state.value.peers.firstOrNull { it.peer.peerId == peerId }?.peer ?: return
         val url = peer.primaryTargetUrl(state.value.companionUrl)
         _state.update { it.copy(lockPhase = GazeLockPhase.HANDSHAKING, confirmedSessionId = null,
-            bannerMessage = null, bannerIsError = false) }
+            bannerMessage = null, bannerIsError = false).withRetryAvailability() }
         pairingJob = scope.launch {
             val result = api.performDirectX25519Handshake(url, state.value.selfCard, expectedPeerId = peerId)
             if (!isActive || state.value.selectedPeerId != peerId) return@launch
@@ -259,7 +285,7 @@ class GazeDropController private constructor(context: Context) {
     fun confirmPairing(sessionId: String) {
         val session = state.value.activeSessionForSelected ?: return
         if (session.sessionId == sessionId && session.isCurrent())
-            _state.update { it.copy(confirmedSessionId = sessionId) }
+            _state.update { it.copy(confirmedSessionId = sessionId).withRetryAvailability() }
     }
 
     fun rememberLocalTunnel() {
@@ -279,7 +305,7 @@ class GazeDropController private constructor(context: Context) {
 
     fun forgetLocalTunnel() {
         val peer = savedTunnel ?: return
-        if (state.value.selectedPeerId != peer.peerId) return
+        if (state.value.isUploading || state.value.selectedPeerId != peer.peerId) return
         releaseLockForSelected()
         savedTunnel = null
         if (invitedPeer?.peerId == peer.peerId) invitedPeer = null
@@ -290,6 +316,7 @@ class GazeDropController private constructor(context: Context) {
 
     fun releaseLockForSelected() {
         val cur = state.value
+        if (cur.isUploading) return
         val peer = cur.selectedPeerId ?: return
         pairingJob?.cancel()
         _state.update { it.copy(sessions = it.sessions - peer, confirmedSessionId = null,
@@ -298,7 +325,7 @@ class GazeDropController private constructor(context: Context) {
     }
 
     fun requestPickLocalFile() {
-        if (selecting || state.value.beamArc.active) return
+        if (selecting || state.value.isUploading) return
         val revision = state.value.systemShareRevision
         selecting = ActivityBridge.requestFilePick { uri ->
             selecting = false
@@ -308,7 +335,7 @@ class GazeDropController private constructor(context: Context) {
     }
 
     fun prepareSharedFile(uri: Uri?) {
-        if (state.value.beamArc.active) {
+        if (state.value.isUploading) {
             errorMessage("正在发送文件。请等发送结束后再分享。", "A file is being sent. Share again after it finishes.")
             return
         }
@@ -323,15 +350,15 @@ class GazeDropController private constructor(context: Context) {
     }
 
     private fun loadSelectedFile(uri: Uri) {
-        if (state.value.beamArc.active) return
+        if (state.value.isUploading) return
         fileSelectionJob?.cancel()
-        _state.update { it.copy(pickedFile = null) }
+        _state.update { it.clearOutgoingFocus().copy(pickedFile = null) }
         fileSelectionJob = scope.launch {
             val picked = withContext(Dispatchers.IO) { media.describePickedUri(uri) }
             if (picked == null) {
                 errorMessage("无法读取所选文件，请重新选择。", "Could not read this file. Choose another file.")
             } else {
-                _state.update { it.copy(pickedFile = picked, beamArc = BeamArcState(), bannerMessage = null, bannerIsError = false) }
+                _state.update { it.copy(pickedFile = picked, bannerMessage = null, bannerIsError = false) }
             }
         }
     }
@@ -341,20 +368,34 @@ class GazeDropController private constructor(context: Context) {
         val file = cur.pickedFile ?: return
         val peer = cur.selectedPeer?.peer ?: return
         val session = cur.activeSessionForSelected ?: return
-        if (cur.beamArc.active || cur.confirmedSessionId != session.sessionId) return
+        if (cur.isUploading || selecting || fileSelectionJob?.isActive == true ||
+            session.peerId != peer.peerId || cur.confirmedSessionId != session.sessionId) return
         if (!session.isCurrent()) {
             releaseLockForSelected()
             errorMessage("配对已过期，请重新配对。", "This pairing has expired. Pair again.")
             return
         }
 
-        _state.update { it.copy(beamArc = BeamArcState(active = true, targetPeerId = peer.peerId,
-            targetPeerName = peer.displayName, payloadLabel = file.displayName), bannerMessage = null, bannerIsError = false) }
+        val attemptId = UUID.randomUUID().toString()
+        val delivery = OutgoingDelivery(
+            attemptId = attemptId, filename = file.displayName, mimeType = file.mimeType,
+            peerId = peer.peerId, peerName = session.peerName.ifBlank { peer.displayName },
+            sessionId = session.sessionId, startedAt = Instant.now().toString(),
+        )
+        _state.update { it.startOutgoing(delivery) }
         scope.launch {
             try {
                 val (sha, size) = withContext(Dispatchers.IO) {
-                    media.openUriStream(file.uri)?.use { X25519CyberSigil.sha256Hex(it) } ?: throw IOException("unreadable")
+                    if (file.sizeBytes > FileTransferWire.maxFileBytes) throw FileSizeLimitExceeded()
+                    val jobContext = currentCoroutineContext()
+                    media.openUriStream(file.uri)?.use { input ->
+                        X25519CyberSigil.sha256Hex(input, FileTransferWire.maxFileBytes) { jobContext.ensureActive() }
+                    } ?: throw IOException("unreadable")
                 }
+                if (!session.isCurrent()) throw ReceiptAccessEnded()
+                _state.update { it.updateOutgoing(attemptId) { current ->
+                    current.copy(phase = DeliveryPhase.TRANSFERRING, bytesSent = 0, totalBytes = size)
+                } }
                 val receipt = api.uploadStreamDirect(
                     targetBaseUrl = session.targetUrl,
                     session = session,
@@ -366,37 +407,86 @@ class GazeDropController private constructor(context: Context) {
                     sha256 = sha,
                     requireConsent = true,
                     openInputStream = { media.openUriStream(file.uri) ?: throw IOException("unreadable") },
-                    onProgress = { bytes, total, _ ->
-                        _state.update { it.copy(beamArc = it.beamArc.copy(bytesSent = bytes, totalBytes = total,
-                            progress = if (total == 0L) 0f else (bytes.toFloat() / total).coerceIn(0f, 1f))) }
+                    onProgress = { bytes, total, speed ->
+                        _state.update { it.updateOutgoing(attemptId) { current ->
+                            val flushed = bytes == total
+                            current.copy(phase = if (flushed) DeliveryPhase.VERIFYING else DeliveryPhase.TRANSFERRING,
+                                bytesSent = bytes, totalBytes = total, speedBytesPerSecond = speed.takeIf { !flushed && it > 0 })
+                        } }
                     },
                 ).getOrThrow()
-                val sent = receipt.copy(direction = "send", peerName = peer.displayName, peerId = peer.peerId,
-                    filename = file.displayName, totalBytes = size, sessionId = session.sessionId)
-                recordTransfer(sent)
-                _state.update { it.copy(pickedFile = null, beamArc = it.beamArc.copy(active = false,
-                    verifiedReceipt = true, receiptId = sent.transferId, completedSha256 = sha, bytesSent = size, progress = 1f)) }
-                if (sent.status == "pending_approval") observeDecision(session, sent)
+                _state.update { it.updateOutgoing(attemptId) { current -> current.afterUpload(receipt) }.copy(pickedFile = null) }
+                if (receipt.status == "pending_approval") observeDecision(attemptId, session, receipt.transferId)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _state.update { it.copy(beamArc = it.beamArc.copy(active = false)) }
-                errorMessage("传输未能确认。请检查对方的收件箱和网络，然后重试。", "Delivery could not be confirmed. Check the receiver’s inbox and network before retrying.")
+                _state.update { it.updateOutgoing(attemptId) { current ->
+                    val failure = when {
+                        e is FileSizeLimitExceeded -> DeliveryFailure.FILE_TOO_LARGE
+                        e is ReceiptAccessEnded -> DeliveryFailure.PAIRING_EXPIRED
+                        current.phase == DeliveryPhase.PREPARING -> DeliveryFailure.FILE_UNREADABLE
+                        else -> DeliveryFailure.DELIVERY_UNCONFIRMED
+                    }
+                    current.copy(phase = DeliveryPhase.FAILED, speedBytesPerSecond = null, failure = failure)
+                }.withRetryAvailability() }
             }
         }
     }
 
-    private suspend fun observeDecision(session: GazeSession, sent: TransferRecord) {
-        var interval = 2_000L
-        while (session.isCurrent()) {
-            delay(interval)
-            val receipt = api.fetchTransferReceipt(session.targetUrl, session, sent.transferId).getOrNull()
-            if (receipt != null && receipt.transferId == sent.transferId &&
-                receipt.sha256.equals(sent.sha256, ignoreCase = true) && receipt.status in setOf("completed", "rejected", "saved")) {
-                recordTransfer(sent.copy(status = receipt.status))
-                return
+    fun returnToFileDraft() {
+        _state.update { cur ->
+            if (cur.isUploading) cur else cur.clearOutgoingFocus().copy(bannerMessage = null, bannerIsError = false)
+        }
+    }
+
+    fun retryOutgoing(attemptId: String) {
+        val cur = state.value.withRetryAvailability()
+        val current = cur.currentOutgoing ?: return
+        if (current.attemptId == attemptId && current.canRetry) beamActivePayload()
+        else _state.update { it.withRetryAvailability() }
+    }
+
+    private fun GazeDropUiState.withRetryAvailability(): GazeDropUiState {
+        val delivery = currentOutgoing?.takeIf { it.phase == DeliveryPhase.FAILED } ?: return this
+        val session = activeSessionForSelected
+        val retry = pickedFile != null && session != null && selectedPeerId == delivery.peerId &&
+            session.peerId == delivery.peerId && confirmedSessionId == session.sessionId && session.isCurrent()
+        return if (retry == delivery.canRetry) this else updateOutgoing(delivery.attemptId) { it.copy(canRetry = retry) }
+    }
+
+    fun checkReceipt(attemptId: String) {
+        if (state.value.outgoingDeliveries.any { it.attemptId == attemptId && it.canCheckReceipt }) {
+            receiptWakeups[attemptId]?.trySend(Unit)
+        }
+    }
+
+    private fun observeDecision(attemptId: String, session: GazeSession, transferId: String) {
+        val wakeup = Channel<Unit>(Channel.CONFLATED)
+        receiptWakeups[attemptId] = wakeup
+        scope.launch {
+            val expiresAt = Instant.parse(session.expiresAt)
+            var interval = 2_000L
+            try {
+                while (session.isCurrent()) {
+                    val remaining = Duration.between(Instant.now(), expiresAt)
+                    val wait = minOf(Duration.ofMillis(interval), remaining).toMillis().coerceAtLeast(1)
+                    withTimeoutOrNull(wait) { wakeup.receive() }
+                    if (!session.isCurrent()) break
+                    val result = receiptSlots.withPermit {
+                        if (!session.isCurrent()) return@withPermit null
+                        _state.update { it.updateOutgoing(attemptId) { item -> item.copy(isCheckingReceipt = true) } }
+                        api.fetchTransferReceipt(session.targetUrl, session, transferId)
+                    } ?: break
+                    if (!session.isCurrent() || result.exceptionOrNull() is ReceiptAccessEnded) break
+                    _state.update { it.updateOutgoing(attemptId) { item -> item.afterReceipt(result.getOrNull()) } }
+                    if (state.value.outgoingDeliveries.none { it.attemptId == attemptId && it.awaitsDecision }) return@launch
+                    interval = (interval * 2).coerceAtMost(20_000L)
+                }
+            } finally {
+                _state.update { it.updateOutgoing(attemptId) { item -> item.stopChecking() } }
+                receiptWakeups.remove(attemptId)
+                wakeup.close()
             }
-            interval = (interval * 2).coerceAtMost(20_000L)
         }
     }
 
@@ -427,7 +517,7 @@ class GazeDropController private constructor(context: Context) {
                 _state.update { st -> st.copy(inbox = st.inbox.map {
                     if (it.id == item.id) it.copy(status = status, savedPath = path, decidedAt = Instant.now().toString()) else it
                 }) }
-                item.transfer?.let { recordTransfer(it.copy(status = status)) }
+                item.transfer?.let { recordTransfer(it.copy(status = status, recipientDecision = status)) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -441,7 +531,10 @@ class GazeDropController private constructor(context: Context) {
     private fun recordTransfer(record: TransferRecord) {
         _state.update { cur ->
             val updated = cur.transfers.toMutableList()
-            val index = updated.indexOfFirst { it.transferId == record.transferId && it.direction == record.direction }
+            val index = updated.indexOfFirst {
+                it.transferId == record.transferId && it.direction == record.direction &&
+                    it.peerId == record.peerId && it.sessionId == record.sessionId
+            }
             if (index == -1) updated.add(0, record) else updated[index] = record
             cur.copy(transfers = updated.take(64))
         }

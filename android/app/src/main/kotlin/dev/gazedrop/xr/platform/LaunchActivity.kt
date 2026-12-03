@@ -59,7 +59,7 @@ class LaunchActivity : SpatialLaunchActivity(), ActivityBridge.Host {
 
     override fun onSaveInstanceState(outState: Bundle) {
         val state = GazeDropController.getInstance(this).state.value
-        if (intent?.action == Intent.ACTION_SEND && !state.beamArc.active) {
+        if (intent?.action == Intent.ACTION_SEND && !state.isUploading) {
             outState.putParcelable("shareDraft", state.pickedFile?.uri)
         }
         super.onSaveInstanceState(outState)

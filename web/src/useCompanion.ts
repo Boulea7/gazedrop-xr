@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { GazeDropDaemonClient } from './api/client'
 import type { GazeSession, IdentityCard, InboxItem, PeersSnapshot, TransferRecord, WsEnvelope } from './protocol/types'
+import { mergeTransfer } from './transferState'
 
 export function usableSession(session: GazeSession, now = Date.now()) {
   return Boolean(session.session_id && session.peer_id && session.sigil?.trim()) &&
@@ -26,11 +27,15 @@ function updateSnapshot(state: PeersSnapshot, event: WsEnvelope): PeersSnapshot 
   if (!payload) return state
   if (type === 'snapshot') {
     const snap = payload as PeersSnapshot
-    return { ...snap, peers: snap.peers ?? [], sessions: snap.sessions ?? [], inbox: snap.inbox ?? [], transfers: snap.transfers ?? [] }
+    return { ...snap, peers: snap.peers ?? [], sessions: snap.sessions ?? [], inbox: snap.inbox ?? [],
+      transfers: (snap.transfers ?? []).map((r) => mergeTransfer(state.transfers?.find((p) => p.transfer_id === r.transfer_id), r)) }
   }
   if (type.startsWith('transfer.')) {
     const item = payload as TransferRecord
-    return item.transfer_id ? { ...state, transfers: insert(state.transfers, item, 'transfer_id') } : state
+    const previous = state.transfers?.find((p) => p.transfer_id === item.transfer_id)
+    if (previous && (previous.peer_id !== item.peer_id || previous.session_id !== item.session_id ||
+        previous.direction !== item.direction || (previous.sha256 && item.sha256 && previous.sha256 !== item.sha256))) return state
+    return item.transfer_id ? { ...state, transfers: insert(state.transfers, mergeTransfer(previous, item, type === 'transfer.receipt'), 'transfer_id') } : state
   }
   if (type.startsWith('inbox.')) {
     const item = payload as InboxItem
@@ -64,10 +69,10 @@ export function useCompanion(client: GazeDropDaemonClient) {
       if (id !== epoch.current) return
       // A newer socket update takes precedence over a snapshot already in flight.
       if (start === eventCount.current) {
-        setSnapshot({
+        setSnapshot((current) => updateSnapshot(current, { type: 'snapshot', payload: {
           ...devices, peers: devices.peers ?? [], sessions: devices.sessions ?? [],
           inbox: inbox.items ?? inbox.inbox ?? [], transfers: transfers.transfers ?? [],
-        })
+        } }))
       }
       setStatus('online')
     } catch {
@@ -127,8 +132,8 @@ export function useCompanion(client: GazeDropDaemonClient) {
       const id = ids[index++ % ids.length]
       try {
         const result = await client.getTransfer(id)
-        if (active && result.transfer_id === id && result.direction === 'send' && result.status !== 'pending_approval') {
-          acceptEvent({ type: 'transfer.completed', payload: result })
+        if (active && result.transfer_id === id && result.direction === 'send') {
+          acceptEvent({ type: 'transfer.receipt', payload: result })
         }
       } catch {
         // A missing peer can still decide when it reconnects.

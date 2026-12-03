@@ -25,7 +25,7 @@ export function FileGlyph({ type = '' }: { type?: string }) {
   return <Icon aria-hidden="true" className="file-glyph" size={30} strokeWidth={1.5} />
 }
 
-function Preview({ file }: { file: File }) {
+export function FilePreview({ file }: { file: File }) {
   const [preview, setPreview] = useState<{ source: File; url: string } | null>(null)
   useEffect(() => {
     if (typeof URL.createObjectURL !== 'function' || !['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/avif'].includes(file.type)) return
@@ -77,7 +77,7 @@ export function FileDrop({ file, locale, disabled, onFile }: {
         onDragOver={(event) => { event.preventDefault(); if (!disabled) setOver(true) }}
         onDragLeave={(event) => { if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setOver(false) }}
         onDrop={(event) => { event.preventDefault(); setOver(false); choose(event.dataTransfer.files) }}>
-        {file ? <Preview file={file} /> : <span className="glyph-tile"><Upload size={26} strokeWidth={1.5} aria-hidden="true" /></span>}
+        {file ? <FilePreview file={file} /> : <span className="glyph-tile"><Upload size={26} strokeWidth={1.5} aria-hidden="true" /></span>}
         <span className="file-details"><strong>{file?.name || c.dropTitle}</strong>
           <small>{file ? formatFileSize(file.size, locale) : c.dropHint}</small>
         </span>

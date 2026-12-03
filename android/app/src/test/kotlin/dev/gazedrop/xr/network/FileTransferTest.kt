@@ -48,21 +48,22 @@ class FileTransferTest {
         }
         val receipt = buildJsonObject {
             put("transfer_id", "receipt-1")
+            put("session_id", "session")
             put("status", "pending_approval")
             put("sha256", digest)
             put("bytes_sent", 5)
             put("total_bytes", 5)
             put("sha256_verified", true)
         }
-        assertEquals("pending_approval", FileTransferWire.verifiedReceipt(receipt, digest, 5).status)
-        for (field in listOf("bytes_sent", "total_bytes", "sha256", "sha256_verified")) {
+        assertEquals("pending_approval", FileTransferWire.verifiedReceipt(receipt, digest, 5, "session").status)
+        for (field in listOf("bytes_sent", "total_bytes", "sha256", "sha256_verified", "session_id")) {
             assertThrows(IOException::class.java) {
-                FileTransferWire.verifiedReceipt(JsonObject(receipt - field), digest, 5)
+                FileTransferWire.verifiedReceipt(JsonObject(receipt - field), digest, 5, "session")
             }
         }
-        assertThrows(IOException::class.java) { FileTransferWire.verifiedReceipt(receipt, digest, 4) }
+        assertThrows(IOException::class.java) { FileTransferWire.verifiedReceipt(receipt, digest, 4, "session") }
         assertThrows(IOException::class.java) {
-            FileTransferWire.verifiedReceipt(receipt, X25519CyberSigil.sha256Hex(byteArrayOf()), 5)
+            FileTransferWire.verifiedReceipt(receipt, X25519CyberSigil.sha256Hex(byteArrayOf()), 5, "session")
         }
     }
 
@@ -115,12 +116,15 @@ class FileTransferTest {
             assertNull(server.approveLocalFile(item.id))
             val completed = client.fetchTransferReceipt(url, session, item.id).getOrThrow()
             assertEquals("completed", completed.status)
+            assertEquals("saved", completed.recipientDecision)
             assertTrue(completed.savedPath.isEmpty())
             assertTrue(staging.listFiles()!!.isEmpty())
 
             val empty = send(byteArrayOf())
             server.rejectLocalFile(empty.transferId)
-            assertEquals("rejected", client.fetchTransferReceipt(url, session, empty.transferId).getOrThrow().status)
+            val declined = client.fetchTransferReceipt(url, session, empty.transferId).getOrThrow()
+            assertEquals("rejected", declined.status)
+            assertEquals("rejected", declined.recipientDecision)
             assertTrue(staging.listFiles()!!.isEmpty())
         } finally {
             server.stop()

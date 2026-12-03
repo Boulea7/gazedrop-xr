@@ -76,6 +76,8 @@ export interface TransferRecord {
   speed_bps: number
   sha256: string
   sha256_verified: boolean
+  recipient_decision?: 'saved' | 'rejected'
+  receipt_check?: 'unavailable' | 'pairing_expired'
   saved_path?: string
   status: string
   error?: string
