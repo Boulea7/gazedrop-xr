@@ -4,7 +4,7 @@
 
 ## 传输演示
 
-进度条显示当前文件实际传输的字节数。这张桌面截图记录了两个隔离的本地伴侣传送 21.3 MB 公开测试照片时的进度。[照片来源为美国国家公园管理局](https://npgallery.nps.gov/AssetDetail/F44FF828-155D-4519-3E8CDA6F43338416)
+进度条显示当前文件实际传输的字节数。下面的截图和实录来自使用旧版瞄准图标的 `64842fc`。截图记录了两个隔离的本地伴侣传送 21.3 MB 公开测试照片时的进度。[照片来源为美国国家公园管理局](https://npgallery.nps.gov/AssetDetail/F44FF828-155D-4519-3E8CDA6F43338416)
 
 ![发送沙丘照片，已发送 7.4 MB，进度为 34%](docs/media/transfer-progress.png)
 
@@ -69,7 +69,7 @@ GazeDrop shares files between a PICO Space Pro and another headset or computer. 
 
 ## 应用图标
 
-GazeDrop 的原创图标“收件槽”是一张正滑入浅蓝色槽口的文件。PICO 启动器将底板、文件和槽面分成三层，网页标签、已安装的网页伴侣与 Android 启动器沿用同一图形。[可编辑 SVG](brand/gazedrop.svg) · [图标导出与验证](brand/README.md)
+GazeDrop 的原创图标“收件槽”是一张正滑入浅蓝色槽口的文件。PICO 启动器将底板、文件和槽面分成三层，网页标签、已安装的网页伴侣与 Android 启动器沿用同一图形。[新旧图标对照](https://github.com/user-attachments/assets/fd9e2b2e-1b42-44eb-88e5-02ea028a1860) · [可编辑 SVG](brand/gazedrop.svg) · [图标导出与验证](brand/README.md)
 
 ## 开发入口
 
