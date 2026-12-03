@@ -20,6 +20,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsPropertyReceiver
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -28,6 +31,7 @@ import com.pico.spatial.ui.design.Text
 import dev.gazedrop.xr.R
 import dev.gazedrop.xr.model.AppLocale
 import dev.gazedrop.xr.model.InboxItem
+import dev.gazedrop.xr.model.PairingSymbols
 import dev.gazedrop.xr.ui.theme.GazeDropPalette as Colors
 import dev.gazedrop.xr.ui.theme.GazeDropTokens
 import dev.gazedrop.xr.ui.theme.glassSurface
@@ -114,7 +118,7 @@ internal fun IncomingRequest(
             }
         }
         if (item.sigil.isNotBlank()) {
-            PairingCode(item.sigil, locale)
+            PairingCode(item.sigil, item.sigilSymbols, item.sigilNames, locale)
         }
         DetailText(locale.text("请先与发送方核对配对码。", "Check the pairing code with the sender."))
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -126,11 +130,18 @@ internal fun IncomingRequest(
 }
 
 @Composable
-internal fun PairingCode(code: String, locale: AppLocale) {
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+internal fun PairingCode(code: String, symbols: List<String>, names: List<String>, locale: AppLocale) {
+    Row(Modifier.clearAndSetSemantics(pairingCodeSemantics(code, symbols, names, locale)),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
         DetailText(locale.text("配对码", "Pairing code"))
         Text(text = code, color = Colors.Ink, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
     }
+}
+
+internal fun pairingCodeSemantics(
+    code: String, symbols: List<String>, names: List<String>, locale: AppLocale,
+): SemanticsPropertyReceiver.() -> Unit = {
+    contentDescription = PairingSymbols.spoken(code, symbols, names, locale)
 }
 
 internal fun formatByteSize(bytes: Long): String {

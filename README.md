@@ -22,6 +22,10 @@
 
 默认语言为中文。顶部的 **English** 可切换语言，选择会保留。**空间视图**支持系统眼手和手柄点选，使用相同的收件箱和确认步骤。
 
+如果文件已经完整到达新版 Mac 伴侣，重启后可以回到 **收件箱**，按原来的配对码决定保存或拒绝。Mac 自接收起保留待收文件和决定记录 24 小时，超过时限会清理尚未保存的文件。已经保存到 **下载/GazeDrop** 的文件由你管理。
+
+原发送设备在本次配对有效期内可以查回该文件的决定。配对已经过期，或发送端的伴侣服务已退出时，请先向接收方核对是否已保存，再决定是否重新发送。
+
 ## 连接 Mac 与 PICO
 
 在电脑的仓库根目录构建网页和配套服务。以下命令用于通过已授权的 USB 或无线调试隧道连接头显。
@@ -65,7 +69,7 @@ adb -s SERIAL shell am start -n dev.gazedrop.xr/.platform.LaunchActivity
 
 GazeDrop shares files between a PICO Space Pro and another headset or computer. Start the desktop companion and the headset app, select the receiving device and pair. Compare the pairing code on both displays, choose your file, and send. The receiver reviews the request in **Inbox**, then accepts or declines. Accepted files appear in **Downloads/GazeDrop**.
 
-**Transfers** distinguishes delivery from the recipient’s decision. Receipt polling requires a compatible receiver and a live pairing session. The current app shows transfers from the current run. The desktop command-line tools can also prepare context files for manual sharing.
+**Transfers** shows when a file arrives and when its recipient saves or declines it. A Mac receiver keeps complete, verified incoming files and their decisions for 24 hours across companion restarts. The original sender can check that file's receipt until its pairing expires. Restarting the sending service clears its outgoing history. The desktop command-line tools can also prepare context files for manual sharing.
 
 ## 应用图标
 
@@ -77,4 +81,4 @@ GazeDrop 的原创图标“收件槽”是一张正滑入浅蓝色槽口的文�
 - 桌面伴侣位于 `web`，使用 React。守护进程和 CLI 位于 `daemon`，提供 mDNS、握手、传输和收件决策。协议和命令说明见 [PROTOCOL.md](docs/PROTOCOL.md) 和 [GazeDrop Skill](skills/gazedrop/SKILL.md)。
 - v0.1.0 的旧版头显录屏和比赛素材保留在[历史 Release](https://github.com/Boulea7/gazedrop-xr/releases/tag/v0.1.0)。
 
-本项目采用 [MIT License](LICENSE)。
+本项目采用 [MIT License](LICENSE)。运行 `gazedropd --licenses` 或 `gazedrop licenses` 可查看随桌面程序分发的许可。网页构建也包含 [前端依赖许可](web/public/third-party-LICENSE.txt) 和 [Lucide 图标许可](web/public/lucide-LICENSE.txt)。

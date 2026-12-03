@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { ChevronLeft, Glasses, Monitor, TabletSmartphone } from 'lucide-react'
 import { FileDrop, FileGlyph, formatFileSize } from './FileDrop'
 import { phaseLabel, TransferProgress } from './TransferProgress'
+import { PairingCode, pairingText } from './PairingCode'
 import { recordPhase, sameReceipt, verified, type TransferPhase } from './transferState'
 import { GazeDropDaemonClient } from './api/client'
 import { COPY, detectDefaultLocale, saveLocale, type CopyKey, type Locale } from './i18n'
@@ -96,7 +97,7 @@ export function App({ client = localClient }: { client?: GazeDropDaemonClient })
     }
     const known = snapshot.sessions.some((session) =>
       session.session_id === selection.session_id && session.peer_id === selection.peer_id &&
-      session.sigil === selection.sigil && usableSession(session))
+      pairingText(session) === pairingText(selection) && usableSession(session))
     if (!known || !selectedPeer || !online) {
       expire()
       return
@@ -216,7 +217,7 @@ export function App({ client = localClient }: { client?: GazeDropDaemonClient })
 
   async function decide(item: InboxItem, save: boolean) {
     if (!online || decisionBusy.current || item.status !== 'pending_approval') return
-    if (save && (item.reject_only || !item.sigil?.trim() || !item.session_id)) return
+    if (save && (item.reject_only || !pairingText(item) || !item.session_id)) return
     decisionBusy.current = true
     setError(null)
     setInboxResult(null)
@@ -277,7 +278,7 @@ export function App({ client = localClient }: { client?: GazeDropDaemonClient })
           .filter((session) => !pending.some((item) => item.session_id === session.session_id) && !receiving.some((r) => r.session_id === session.session_id))
           .map((session) => <div className="inbound-code" key={session.session_id}>
             <div><strong>{session.peer_name}</strong><p>{c.incomingPair}</p></div>
-            <span className="sigil small">{session.sigil}</span>
+            <span className="sigil small"><PairingCode value={session} locale={locale} /></span>
           </div>)}
 
         {tab === 'send' && !selection && !resumed && <>
@@ -303,7 +304,7 @@ export function App({ client = localClient }: { client?: GazeDropDaemonClient })
               <button type="button" className="secondary" onClick={nextFile}>{c.anotherFile}</button>
             </div>}
           </> : !confirmed && selection ? <section className="pair-sheet">
-            <h2>{c.compare}</h2><p>{c.compareHint}</p><p className="sigil">{selection.sigil}</p>
+            <h2>{c.compare}</h2><p>{c.compareHint}</p><p className="sigil"><PairingCode value={selection} locale={locale} /></p>
             <div className="actions"><button type="button" className="primary" onClick={() => setConfirmed(true)}>{c.confirmed}</button>
               <button type="button" className="secondary" disabled={Boolean(pairing)} onClick={unpair}>{c.cancel}</button></div>
           </section> : <>
@@ -331,8 +332,8 @@ export function App({ client = localClient }: { client?: GazeDropDaemonClient })
               </div></div>
               {item.transfer && <TransferProgress locale={locale} compact phase={deciding?.id === item.id && deciding.save ? 'saving' : 'pendingHere'}
                 checksum={verified(item.transfer)} />}
-              {item.session_id && item.sigil ? <div className="matched"><span>{c.code}</span><strong>{item.sigil}</strong></div> : <p className="notice">{c.noCode}</p>}
-              <div className="actions"><button type="button" className="primary" disabled={!online || Boolean(deciding) || !item.session_id || !item.sigil?.trim()}
+              {item.session_id && pairingText(item) ? <div className="matched"><span>{c.code}</span><strong><PairingCode value={item} locale={locale} /></strong></div> : <p className="notice">{c.noCode}</p>}
+              <div className="actions"><button type="button" className="primary" disabled={!online || Boolean(deciding) || !item.session_id || !pairingText(item)}
                 onClick={() => void decide(item, true)}>{deciding?.id === item.id && deciding.save ? c.saving : c.save}</button>
                 <button type="button" className="secondary" disabled={!online || Boolean(deciding)} onClick={() => void decide(item, false)}>{c.reject}</button></div>
             </li>)}</ul>}

@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -78,13 +79,8 @@ func DeriveMaterial(sharedSecret, initPub, respPub, nonceA, nonceB []byte) (Deri
 	sigilMac.Write(nonceB)
 	sigilDigest := sigilMac.Sum(nil)
 
-	symbols := make([]string, 4)
-	names := make([]string, 4)
-	for i := 0; i < 4; i++ {
-		idx := int(sigilDigest[i] & 0x0F)
-		symbols[i] = SigilPalette[idx]
-		names[i] = SigilNames[idx]
-	}
+	fingerprint := hex.EncodeToString(sigilDigest[:4])
+	symbols := ComparisonSymbols(fingerprint)
 
 	tokenMac := hmac.New(sha256.New, sharedSecret)
 	tokenMac.Write([]byte("gazedrop-v1:token:"))
@@ -100,11 +96,43 @@ func DeriveMaterial(sharedSecret, initPub, respPub, nonceA, nonceB []byte) (Deri
 	return DerivedMaterial{
 		Sigil:            strings.Join(symbols, " "),
 		SigilSymbols:     symbols,
-		SigilNames:       names,
-		SigilFingerprint: hex.EncodeToString(sigilDigest[:4]),
+		SigilNames:       ComparisonNames(symbols),
+		SigilFingerprint: fingerprint,
 		SessionToken:     sessionToken,
 		SharedSecret:     secretCopy,
 	}, nil
+}
+
+// ComparisonSymbols reconstructs the public four-symbol display, which cannot authorize a request.
+func ComparisonSymbols(fingerprint string) []string {
+	if len(fingerprint) != 8 {
+		return nil
+	}
+	b, err := hex.DecodeString(fingerprint)
+	if err != nil {
+		return nil
+	}
+	symbols := make([]string, len(b))
+	for i, v := range b {
+		symbols[i] = SigilPalette[v&15]
+	}
+	return symbols
+}
+
+// ComparisonNames gives each displayed symbol its canonical spoken identifier.
+func ComparisonNames(symbols []string) []string {
+	if len(symbols) != 4 {
+		return nil
+	}
+	names := make([]string, len(symbols))
+	for i, symbol := range symbols {
+		index := slices.Index(SigilPalette[:], symbol)
+		if index < 0 {
+			return nil
+		}
+		names[i] = SigilNames[index]
+	}
+	return names
 }
 
 // ComputeConfirmProof calculates the HMAC-SHA256 proof binding a session_id to the shared secret.

@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "description": "GazeDrop XR — WebSpatial React 2.0 Kiroshi Radar, X25519 Gaze-Lock & Trisolaran Agent Context Telepathy",
+  "description": "Mac companion for sharing files with a nearby PICO headset. Compare pairing codes, follow delivery, and choose which files to save.",
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 5179",
     "build": "tsc --noEmit && vite build",

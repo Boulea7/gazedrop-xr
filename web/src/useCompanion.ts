@@ -2,9 +2,10 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { GazeDropDaemonClient } from './api/client'
 import type { GazeSession, IdentityCard, InboxItem, PeersSnapshot, TransferRecord, WsEnvelope } from './protocol/types'
 import { mergeTransfer } from './transferState'
+import { pairingText } from './PairingCode'
 
 export function usableSession(session: GazeSession, now = Date.now()) {
-  return Boolean(session.session_id && session.peer_id && session.sigil?.trim()) &&
+  return Boolean(session.session_id && session.peer_id && pairingText(session)) &&
     session.status === 'locked' && (!session.expires_at || Date.parse(session.expires_at) > now)
 }
 
@@ -36,6 +37,15 @@ function updateSnapshot(state: PeersSnapshot, event: WsEnvelope): PeersSnapshot 
     if (previous && (previous.peer_id !== item.peer_id || previous.session_id !== item.session_id ||
         previous.direction !== item.direction || (previous.sha256 && item.sha256 && previous.sha256 !== item.sha256))) return state
     return item.transfer_id ? { ...state, transfers: insert(state.transfers, mergeTransfer(previous, item, type === 'transfer.receipt'), 'transfer_id') } : state
+  }
+  if (type === 'inbox.expired') {
+    const { id, transfer_id } = payload as { id?: string; transfer_id?: string }
+    if (!id || !transfer_id) return state
+    const match = state.inbox?.find((item) => item.id === id && item.transfer?.transfer_id === transfer_id &&
+      item.transfer.direction === 'receive')
+    if (!match) return state
+    return { ...state, inbox: state.inbox?.filter((item) => item !== match),
+      transfers: state.transfers?.filter((item) => item.direction !== 'receive' || item.transfer_id !== transfer_id) }
   }
   if (type.startsWith('inbox.')) {
     const item = payload as InboxItem

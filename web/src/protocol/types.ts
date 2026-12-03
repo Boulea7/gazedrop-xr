@@ -93,6 +93,7 @@ export interface InboxItem {
   session_id?: string
   sigil?: string
   sigil_symbols?: string[]
+  sigil_names?: string[]
   sender?: CapsuleSender
   capsule?: ContextCapsule
   transfer?: TransferRecord

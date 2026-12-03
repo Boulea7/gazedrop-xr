@@ -5,6 +5,7 @@ import { App } from '../App'
 import { GazeDropDaemonClient } from '../api/client'
 import type { GazeSession, IdentityCard, InboxItem, TransferRecord } from '../protocol/types'
 import { mergeTransfer, recordPhase } from '../transferState'
+import { pairingDescription, pairingText } from '../PairingCode'
 
 const self: IdentityCard = { peer_id: 'here', display_name: 'Test Mac', device_kind: 'mac', avatar_color: '' }
 const peer: IdentityCard = { peer_id: 'near', display_name: 'Test PICO', device_kind: 'pico-space-pro', avatar_color: '' }
@@ -48,7 +49,75 @@ async function view(items: InboxItem[] = []) {
 
 afterEach(() => { document.body.replaceChildren(); sessionStorage.clear(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
+describe('spoken pairing codes', () => {
+  const symbols = ['◇', '✦', '◇', '⟐']
+  const names = ['hollow_diamond', 'star4', 'hollow_diamond', 'prism']
+  const raw = symbols.join(' ')
+  const zh = '配对码，从左到右，空心菱形、实心四角星、空心菱形、中心带点的菱形。'
+  const en = 'Pairing code, left to right, hollow diamond, solid four-pointed star, hollow diamond, diamond with a central dot.'
+
+  it('names the sender, incoming pairing preview and pending consent in the current language without deciding for the user', async () => {
+    const values = { sigil: raw, sigil_symbols: symbols, sigil_names: names }
+    const page = await view([{ ...values, id: 'request', kind: 'file', session_id: 'inbox', status: 'pending_approval' }])
+    try {
+      const inbound = { ...session, ...values, session_id: 'other-incoming', target_url: '' }
+      const socket = vi.mocked(page.client.connectWs).mock.calls[0][0]
+      await act(async () => { socket.onEvent({ type: 'gaze_lock.established', payload: inbound }) })
+      expect(page.node.querySelector('.inbound-code [role=img]')?.getAttribute('aria-label')).toBe(zh)
+      vi.mocked(page.client.lockPeer).mockResolvedValue({ ...session, ...values })
+      await page.click('配对')
+      expect(page.node.querySelector('.pair-sheet [role=img]')?.textContent).toBe(raw)
+      expect(page.node.querySelector('.pair-sheet [role=img]')?.getAttribute('aria-label')).toBe(zh)
+      await page.click('English')
+      expect(page.node.querySelector('.pair-sheet [role=img]')?.getAttribute('aria-label')).toBe(en)
+      await page.click('Inbox1')
+      expect(page.node.querySelector('.matched [role=img]')?.getAttribute('aria-label')).toBe(en)
+      await page.click('中文')
+      expect(page.node.querySelector('.matched [role=img]')?.getAttribute('aria-label')).toBe(zh)
+      expect(page.client.beamFile).not.toHaveBeenCalled()
+      expect(page.client.approveInbox).not.toHaveBeenCalled()
+    } finally { await page.close() }
+  })
+
+  it('uses the actual four visible symbols for older peers, never guesses a partial or conflicting sequence', () => {
+    expect(pairingDescription({ sigil: '◇✦\uFE0F◇⟐' }, 'zh-CN')).toBe(zh)
+    expect(pairingDescription({ sigil_symbols: symbols }, 'en')).toBe(en)
+    expect(pairingText({ sigil_names: names })).toBe('')
+    for (const value of [{ sigil: '◇✦?' }, { sigil: '◇✦◇?' }, { sigil: raw, sigil_names: names.slice(1) },
+      { sigil: raw, sigil_names: [names[0], 'circle', names[2], names[3]] }, { sigil: raw, sigil_symbols: ['◆', ...symbols.slice(1)] }]) {
+      expect(pairingDescription(value, 'zh-CN')).toContain('名称无法核对')
+      expect(pairingDescription(value, 'en')).toContain('names unavailable')
+    }
+  })
+})
+
 describe('file sharing', () => {
+  it('removes only the exact expired incoming item and transfer, even when another file has the same name', async () => {
+    const one = { ...receipt, transfer_id: 'one', direction: 'receive', peer_name: 'First sender' }
+    const two = { ...one, transfer_id: 'two', peer_name: 'Second sender' }
+    const rows: InboxItem[] = [one, two].map((r) => ({
+      id: 'item-' + r.transfer_id, kind: 'file', status: 'pending_approval', transfer: r, sigil: session.sigil,
+      session_id: session.session_id, sender: { peer_id: r.peer_id, display_name: r.peer_name, device_kind: 'mac' },
+    }))
+    const page = await view(rows)
+    try {
+      const socket = vi.mocked(page.client.connectWs).mock.calls[0][0]
+      const event = (type: string, payload: unknown) => act(async () => socket.onEvent({ type, payload }))
+      for (const r of [one, two]) await event('transfer.completed', r)
+      await page.click('收件箱2')
+      await event('inbox.expired', { id: 'item-two', transfer_id: 'one' })
+      expect(page.node.querySelectorAll('.incoming')).toHaveLength(2)
+      await event('inbox.expired', { id: 'item-one', transfer_id: 'one' })
+      await event('inbox.expired', { id: 'item-one', transfer_id: 'one' })
+      expect(page.node.querySelectorAll('.incoming')).toHaveLength(1)
+      expect(page.node.querySelector('.incoming')?.textContent).toContain('Second sender')
+      await page.click('传输记录')
+      expect(page.node.querySelectorAll('.activity')).toHaveLength(1)
+      expect(page.node.querySelector('.activity')?.textContent).toContain('Second sender')
+      expect(page.client.approveInbox).not.toHaveBeenCalled()
+    } finally { await page.close() }
+  })
+
   it('displays bytes only for this upload and its precise daemon request ID', async () => {
     const page = await view()
     try {

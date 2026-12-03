@@ -252,7 +252,7 @@ private fun SendPane(state: GazeDropUiState, controller: GazeDropController) {
                         FileAction(locale.text("记住本机连接", "Remember this connection"), controller::rememberLocalTunnel)
                     }
                 } else {
-                    PairingCode(session.sigil, locale)
+                    PairingCode(session.sigil, session.sigilSymbols, session.sigilNames, locale)
                     DetailText(locale.text("请与对方核对这组符号。", "Check these symbols on the other device."))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         FileAction(locale.text("取消", "Cancel"), controller::releaseLockForSelected)
@@ -344,7 +344,7 @@ private fun InboxPane(state: GazeDropUiState, controller: GazeDropController) {
     state.incomingSessions.forEach { session ->
         if (state.inbox.none { it.sessionId == session.sessionId } && state.incomingProgress.none { it.sessionId == session.sessionId }) {
             DetailText(locale.text("与 ${session.peerName} 核对配对码", "Compare the code with ${session.peerName}"))
-            PairingCode(session.sigil, locale)
+            PairingCode(session.sigil, session.sigilSymbols, session.sigilNames, locale)
         }
     }
     if (state.inbox.isEmpty() && state.incomingProgress.isEmpty()) {

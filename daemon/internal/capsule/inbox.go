@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -19,6 +20,7 @@ import (
 	"time"
 
 	"github.com/Boulea7/gazedrop-xr/daemon/internal/events"
+	"github.com/Boulea7/gazedrop-xr/daemon/internal/handshake"
 	"github.com/Boulea7/gazedrop-xr/daemon/internal/model"
 	"github.com/Boulea7/gazedrop-xr/daemon/internal/notify"
 )
@@ -34,6 +36,7 @@ type DispatchFunc func(ctx context.Context, agent, capsulePath, handoffPath stri
 
 // InboxOptions configures the Consent-Gated Inbox Manager.
 type InboxOptions struct {
+	LocalPeerID  string
 	InboxDir     string
 	DispatchExec bool
 	Hub          *events.Hub
@@ -108,6 +111,7 @@ func (m *InboxManager) ReceiveCapsule(cap model.ContextCapsule, sessionID, sigil
 		SessionID:    sessionID,
 		Sigil:        sigil,
 		SigilSymbols: append([]string(nil), sigilSymbols...),
+		SigilNames:   handshake.ComparisonNames(sigilSymbols),
 		Sender:       cap.Sender,
 		Capsule:      &cap,
 		ReceivedAt:   model.NowRFC3339(),
@@ -135,29 +139,8 @@ func (m *InboxManager) ReceiveCapsule(cap model.ContextCapsule, sessionID, sigil
 
 // AddPendingFile places a consent-gated file transfer into the Inbox Consent Gate.
 func (m *InboxManager) AddPendingFile(rec model.TransferRecord, sigil string, sigilSymbols []string) model.InboxItem {
-	sender := model.CapsuleSender{
-		PeerID:      rec.PeerID,
-		DisplayName: rec.PeerName,
-		Sigil:       sigil,
-	}
-	recCopy := rec
-	item := model.InboxItem{
-		ID:           newInboxID(),
-		Kind:         rec.Kind,
-		Status:       "pending_approval",
-		SessionID:    rec.SessionID,
-		Sigil:        sigil,
-		SigilSymbols: append([]string(nil), sigilSymbols...),
-		Sender:       sender,
-		Transfer:     &recCopy,
-		ReceivedAt:   model.NowRFC3339(),
-	}
-
-	m.mu.Lock()
-	cp := item
-	m.items[item.ID] = &cp
-	m.mu.Unlock()
-
+	item := m.fileInboxItem(rec, sigil, sigilSymbols)
+	m.storeItem(item)
 	m.publish("inbox.pending_approval", item)
 	if m.opts.Notifier != nil {
 		m.opts.Notifier.Notify(
@@ -167,6 +150,45 @@ func (m *InboxManager) AddPendingFile(rec model.TransferRecord, sigil string, si
 		)
 	}
 	return item
+}
+
+// RestoreFile rebuilds the original owner's entry without sending a new notification.
+func (m *InboxManager) RestoreFile(rec model.TransferRecord, fingerprint string) {
+	symbols := handshake.ComparisonSymbols(fingerprint)
+	item := m.fileInboxItem(rec, strings.Join(symbols, " "), symbols)
+	if item.Status == "pending_approval" && len(symbols) != 4 {
+		item.RejectOnly = true
+	}
+	m.storeItem(item)
+}
+
+// ForgetFile discards expired metadata. A user-saved download lives independently.
+func (m *InboxManager) ForgetFile(rec model.TransferRecord) {
+	id := m.fileInboxID(rec)
+	m.mu.Lock()
+	delete(m.items, id)
+	m.mu.Unlock()
+	m.publish("inbox.expired", map[string]string{"id": id, "transfer_id": rec.TransferID})
+}
+
+func (m *InboxManager) fileInboxID(rec model.TransferRecord) string {
+	// A stale button must never apply to another upload that reused the same transfer ID.
+	identity, _ := json.Marshal([]string{m.opts.LocalPeerID, rec.TransferID, rec.SessionID, rec.PeerID, rec.SHA256, rec.StartedAt})
+	sum := sha256.Sum256(identity)
+	return fmt.Sprintf("file-%x", sum[:16])
+}
+
+func (m *InboxManager) fileInboxItem(rec model.TransferRecord, sigil string, symbols []string) model.InboxItem {
+	status := rec.Status
+	if status == "completed" && rec.RecipientDecision == "saved" {
+		status = "saved"
+	}
+	return model.InboxItem{
+		ID: m.fileInboxID(rec), Kind: rec.Kind, Status: status, SessionID: rec.SessionID,
+		Sigil: sigil, SigilSymbols: append([]string(nil), symbols...), SigilNames: handshake.ComparisonNames(symbols),
+		Sender:   model.CapsuleSender{PeerID: rec.PeerID, DisplayName: rec.PeerName, Sigil: sigil},
+		Transfer: &rec, SavedPath: rec.SavedPath, ReceivedAt: rec.StartedAt, DecidedAt: rec.CompletedAt,
+	}
 }
 
 // Approve records explicit receiver consent to save (and optionally dispatch) a pending inbox item.
@@ -192,6 +214,9 @@ func (m *InboxManager) Approve(ctx context.Context, itemID string, opts ApproveO
 	if ptr.Status != "pending_approval" {
 		item := *ptr
 		m.mu.Unlock()
+		if item.Transfer != nil && item.Status == "saved" && action == "save" {
+			return item, nil
+		}
 		return item, fmt.Errorf("inbox item already decided (status=%s)", item.Status)
 	}
 	item := *ptr
@@ -211,7 +236,7 @@ func (m *InboxManager) Approve(ctx context.Context, itemID string, opts ApproveO
 		item.SavedPath = finalRec.SavedPath
 		item.Status = "saved"
 		item.DecidedAt = model.NowRFC3339()
-		m.storeItem(item)
+		m.storeFileDecision(&item)
 		m.publish("inbox.approved", item)
 		return item, nil
 	}
@@ -295,10 +320,13 @@ func (m *InboxManager) Reject(itemID, reason string) (model.InboxItem, error) {
 	if ptr.Status != "pending_approval" {
 		item := *ptr
 		m.mu.Unlock()
+		if item.Transfer != nil && item.Status == "rejected" {
+			return item, nil
+		}
 		return item, fmt.Errorf("inbox item already decided (status=%s)", item.Status)
 	}
 	item := *ptr
-	if item.RejectOnly {
+	if item.RejectOnly && item.Kind == "capsule" {
 		if m.legacy == nil || m.legacy.archive(itemID) != nil {
 			m.mu.Unlock()
 			return item, errors.New("could not archive legacy inbox item; decision was not applied")
@@ -328,9 +356,25 @@ func (m *InboxManager) Reject(itemID, reason string) (model.InboxItem, error) {
 	item.DecidedAt = model.NowRFC3339()
 	// Scrub capsule payload from memory once rejected.
 	item.Capsule = nil
-	m.storeItem(item)
+	if item.Transfer != nil {
+		m.storeFileDecision(&item)
+	} else {
+		m.storeItem(item)
+	}
 	m.publish("inbox.rejected", item)
 	return item, nil
+}
+
+func (m *InboxManager) storeFileDecision(item *model.InboxItem) {
+	item.Sigil, item.Sender.Sigil = "", ""
+	item.SigilSymbols, item.SigilNames = nil, nil
+	item.Transfer.Sigil = ""
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	// A delayed save response must not reinsert a receipt that expired meanwhile.
+	if existing, ok := m.items[item.ID]; ok {
+		*existing = *item
+	}
 }
 
 // SendCapsule beams a redacted ContextCapsule to a peer's /api/v1/capsules/receive endpoint.

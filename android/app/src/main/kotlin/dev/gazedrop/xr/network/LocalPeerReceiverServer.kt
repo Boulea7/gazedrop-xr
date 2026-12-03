@@ -328,6 +328,7 @@ class LocalPeerReceiverServer internal constructor(
             sessionId = sessionId,
             sigil = session.sigil,
             sigilSymbols = session.sigilSymbols,
+            sigilNames = session.sigilNames,
             sender = capsule.sender.copy(
                 peerId = session.peerId,
                 displayName = session.peerName,
@@ -411,6 +412,7 @@ class LocalPeerReceiverServer internal constructor(
             sessionId = sessionId,
             sigil = session.sigil,
             sigilSymbols = session.sigilSymbols,
+            sigilNames = session.sigilNames,
             sender = CapsuleSender(
                 peerId = session.peerId,
                 displayName = session.peerName,

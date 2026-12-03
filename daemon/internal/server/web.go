@@ -86,7 +86,7 @@ func LoadWebUI(dir string) (http.Handler, error) {
 			}
 			name := strings.TrimPrefix(attr.Val, "/")
 			switch name {
-			case "favicon.svg", "app.webmanifest", "gazedrop-192.png", "gazedrop-512.png":
+			case "favicon.svg", "app.webmanifest", "gazedrop-192.png", "gazedrop-512.png", "third-party-LICENSE.txt":
 			default:
 				if !webBundle.MatchString(name) {
 					return nil, errors.New("web entry references an unsupported asset")
@@ -103,8 +103,10 @@ func LoadWebUI(dir string) (http.Handler, error) {
 	if !hasEntry {
 		return nil, errors.New("web entry does not reference built JavaScript")
 	}
-	if err := load("lucide-LICENSE.txt"); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, err
+	for _, notice := range []string{"lucide-LICENSE.txt", "third-party-LICENSE.txt"} {
+		if err := load(notice); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, err
+		}
 	}
 	assets["/"] = assets["/index.html"]
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

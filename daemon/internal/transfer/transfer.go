@@ -35,14 +35,16 @@ const (
 
 // Options configures the Transfer Manager.
 type Options struct {
-	DownloadsDir  string
-	StagingDir    string
-	MaxBytes      int64
-	SyncClipboard bool
-	Hub           *events.Hub
-	Notifier      *notify.Notifier
-	HTTPClient    *http.Client
-	OnPendingFile func(rec model.TransferRecord, sigil string, sigilSymbols []string)
+	DownloadsDir     string
+	StagingDir       string
+	LocalPeerID      string
+	MaxBytes         int64
+	SyncClipboard    bool
+	Hub              *events.Hub
+	Notifier         *notify.Notifier
+	HTTPClient       *http.Client
+	OnPendingFile    func(rec model.TransferRecord, sigil string, sigilSymbols []string)
+	OnReceiptExpired func(model.TransferRecord)
 }
 
 type byteRange struct{ start, end int64 }
@@ -55,19 +57,22 @@ type chunkSession struct {
 	file           *os.File
 	stagingPath    string
 	expectedSHA256 string
+	receipt        receiptAuthorization
 	sigilSymbols   []string
 	startedAt      time.Time
 }
 
 // Manager coordinates streaming and chunked LAN file/clipboard transfers.
 type Manager struct {
-	decisionMu     sync.Mutex
-	remoteReceipts map[string]string
-	mu             sync.RWMutex
-	opts           Options
-	records        map[string]*model.TransferRecord
-	chunkUploads   map[string]*chunkSession
-	httpClient     *http.Client
+	decisionMu      sync.Mutex
+	recovered       map[string]storedReceipt
+	revokedReceipts map[string]time.Time
+	remoteReceipts  map[string]string
+	mu              sync.RWMutex
+	opts            Options
+	records         map[string]*model.TransferRecord
+	chunkUploads    map[string]*chunkSession
+	httpClient      *http.Client
 }
 
 // NewManager creates a transfer manager with safe default paths.
@@ -87,28 +92,33 @@ func NewManager(opts Options) *Manager {
 		client = &http.Client{Timeout: 30 * time.Minute}
 	}
 	return &Manager{
-		opts:           opts,
-		remoteReceipts: make(map[string]string),
-		records:        make(map[string]*model.TransferRecord),
-		chunkUploads:   make(map[string]*chunkSession),
-		httpClient:     client,
+		opts:            opts,
+		recovered:       make(map[string]storedReceipt),
+		revokedReceipts: make(map[string]time.Time),
+		remoteReceipts:  make(map[string]string),
+		records:         make(map[string]*model.TransferRecord),
+		chunkUploads:    make(map[string]*chunkSession),
+		httpClient:      client,
 	}
 }
 
 // ReceiveParams holds metadata for an inbound transfer.
 type ReceiveParams struct {
-	SizeKnown      bool
-	TransferID     string
-	SessionID      string
-	Sigil          string
-	SigilSymbols   []string
-	SenderID       string
-	SenderName     string
-	Filename       string
-	MimeType       string
-	Kind           string
-	TotalBytes     int64
-	ExpectedSHA256 string
+	SizeKnown          bool
+	TransferID         string
+	SessionID          string
+	Sigil              string
+	SigilSymbols       []string
+	SenderID           string
+	SenderName         string
+	Filename           string
+	MimeType           string
+	Kind               string
+	TotalBytes         int64
+	ExpectedSHA256     string
+	ReceiptVerifier    string
+	ReceiptExpiresAt   time.Time
+	ReceiptFingerprint string
 }
 
 // SendParams holds parameters for an outbound file/clipboard transfer.
@@ -157,7 +167,19 @@ func (m *Manager) beginReceive(params ReceiveParams) (model.TransferRecord, *os.
 	if _, exists := m.records[tid]; exists {
 		return zero, nil, started, ErrTransferIDInUse
 	}
-	f, err := os.CreateTemp(m.opts.StagingDir, "gazedrop-*.part")
+	dir := m.opts.StagingDir
+	pattern := "gazedrop-*.part"
+	if m.receiptAuthorization(params).key != "" {
+		dir = m.receiptDir()
+		pattern = "." + tid + ".upload-*.part"
+		if !m.roomForUpload(dir, params) {
+			return zero, nil, started, errors.New("receiver storage is full; resolve pending files before trying again")
+		}
+		if err := ensureReceiptDir(dir); err != nil {
+			return zero, nil, started, err
+		}
+	}
+	f, err := os.CreateTemp(dir, pattern)
 	if err != nil {
 		return zero, nil, started, err
 	}
@@ -177,7 +199,7 @@ func (m *Manager) beginReceive(params ReceiveParams) (model.TransferRecord, *os.
 	return rec, f, started, nil
 }
 
-func (m *Manager) awaitApproval(rec model.TransferRecord, digest, expected string, size int64, started time.Time, symbols []string) model.TransferRecord {
+func (m *Manager) awaitApproval(rec model.TransferRecord, digest, expected string, size int64, started time.Time, symbols []string, auth receiptAuthorization) (model.TransferRecord, error) {
 	rec.SHA256 = digest
 	rec.SHA256Verified = expected != ""
 	rec.TotalBytes = size
@@ -185,18 +207,32 @@ func (m *Manager) awaitApproval(rec model.TransferRecord, digest, expected strin
 	rec.Status = "pending_approval"
 	updateProgressMetrics(&rec, started, time.Now().UTC())
 	rec.Percent = 100
-	m.putRecord(rec)
+	if auth.key != "" && rec.SHA256Verified {
+		m.decisionMu.Lock()
+		err := m.persistPending(&rec, auth)
+		if err != nil {
+			m.decisionMu.Unlock()
+			return rec, err
+		}
+		m.putRecord(rec)
+		m.decisionMu.Unlock()
+	} else {
+		m.putRecord(rec)
+	}
 	m.publish("transfer.completed", rec)
 	if m.opts.OnPendingFile != nil {
 		m.opts.OnPendingFile(rec, rec.Sigil, symbols)
 	}
-	return rec
+	return rec, nil
 }
 
 // ReceiveStream stages the payload for a local decision after checking its size and digest.
 func (m *Manager) ReceiveStream(params ReceiveParams, body io.Reader) (model.TransferRecord, error) {
 	if body == nil {
 		return model.TransferRecord{}, errors.New("empty transfer body")
+	}
+	if params.ExpectedSHA256 == "" {
+		params.ReceiptVerifier = ""
 	}
 	rec, f, started, err := m.beginReceive(params)
 	if err != nil {
@@ -225,6 +261,9 @@ func (m *Manager) ReceiveStream(params ReceiveParams, body io.Reader) (model.Tra
 		n, rErr := limited.Read(buf)
 		if n > 0 {
 			written += int64(n)
+			if (params.SizeKnown || params.TotalBytes > 0) && written > params.TotalBytes {
+				return fail(errors.New("received byte count exceeds the declared size"))
+			}
 			if written > m.opts.MaxBytes {
 				return fail(fmt.Errorf("transfer exceeds max allowed size (%d bytes)", m.opts.MaxBytes))
 			}
@@ -266,7 +305,11 @@ func (m *Manager) ReceiveStream(params ReceiveParams, body io.Reader) (model.Tra
 	if (params.SizeKnown || params.TotalBytes > 0) && params.TotalBytes != written {
 		return fail(errors.New("received byte count does not match the declared size"))
 	}
-	return m.awaitApproval(rec, computedSHA, expectedSHA, written, started, params.SigilSymbols), nil
+	pending, err := m.awaitApproval(rec, computedSHA, expectedSHA, written, started, params.SigilSymbols, m.receiptAuthorization(params))
+	if err != nil {
+		return fail(err)
+	}
+	return pending, nil
 }
 
 // InitChunked stages the same receiver-owned transfer as a streamed upload.
@@ -279,6 +322,7 @@ func (m *Manager) InitChunked(params ReceiveParams) (model.TransferRecord, int64
 	m.chunkUploads[rec.TransferID] = &chunkSession{
 		record: rec, file: f, stagingPath: f.Name(),
 		expectedSHA256: strings.ToLower(strings.TrimSpace(params.ExpectedSHA256)),
+		receipt:        m.receiptAuthorization(params),
 		sizeKnown:      params.SizeKnown || params.TotalBytes > 0,
 		sigilSymbols:   params.SigilSymbols, startedAt: started,
 	}
@@ -373,33 +417,41 @@ func (m *Manager) CompleteChunked(id, sessionID, expectedSHA256 string) (model.T
 	h := sha256.New()
 	f := cs.file
 	size, readErr := io.Copy(h, io.NewSectionReader(f, 0, cs.record.BytesSent))
+	syncErr := f.Sync()
 	closeErr := f.Close()
 	cs.file = nil
 	m.mu.Lock()
 	delete(m.chunkUploads, id)
 	m.mu.Unlock()
 	digest := hex.EncodeToString(h.Sum(nil))
-	err = errors.Join(readErr, closeErr)
+	err = errors.Join(readErr, syncErr, closeErr)
 	if err == nil && ((want != "" && want != digest) || (cs.expectedSHA256 != "" && cs.expectedSHA256 != digest)) {
 		err = errors.New("sha256 mismatch")
 	}
-	if err != nil {
-		_ = os.Remove(cs.stagingPath)
-		cs.record.Status = "failed"
-		cs.record.StagingPath = ""
-		cs.record.Error = err.Error()
-		cs.record.CompletedAt = model.NowRFC3339()
-		m.putRecord(cs.record)
-		m.publish("transfer.failed", cs.record)
-		return cs.record, err
+	if err == nil {
+		var pending model.TransferRecord
+		pending, err = m.awaitApproval(cs.record, digest, want, size, cs.startedAt, cs.sigilSymbols, cs.receipt)
+		if err == nil {
+			return pending, nil
+		}
 	}
-	return m.awaitApproval(cs.record, digest, want, size, cs.startedAt, cs.sigilSymbols), nil
+	_ = os.Remove(cs.stagingPath)
+	cs.record.Status = "failed"
+	cs.record.StagingPath = ""
+	cs.record.Error = err.Error()
+	cs.record.CompletedAt = model.NowRFC3339()
+	m.putRecord(cs.record)
+	m.publish("transfer.failed", cs.record)
+	return cs.record, err
 }
 
 // FinalizePendingFile moves a previously staged consent-gated file into ~/Downloads/GazeDrop/.
 func (m *Manager) FinalizePendingFile(transferID string) (model.TransferRecord, error) {
 	m.decisionMu.Lock()
 	defer m.decisionMu.Unlock()
+	if r, ok := m.recovered[transferID]; ok {
+		return m.decideRecovered(r, true)
+	}
 	m.mu.RLock()
 	recPtr, ok := m.records[transferID]
 	var rec model.TransferRecord
@@ -420,6 +472,9 @@ func (m *Manager) FinalizePendingFile(transferID string) (model.TransferRecord, 
 func (m *Manager) RejectPendingFile(transferID string) (model.TransferRecord, error) {
 	m.decisionMu.Lock()
 	defer m.decisionMu.Unlock()
+	if r, ok := m.recovered[transferID]; ok {
+		return m.decideRecovered(r, false)
+	}
 	m.mu.Lock()
 	recPtr, ok := m.records[transferID]
 	if !ok {

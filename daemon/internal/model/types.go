@@ -166,6 +166,7 @@ type InboxItem struct {
 	SessionID       string          `json:"session_id,omitempty"`
 	Sigil           string          `json:"sigil,omitempty"`
 	SigilSymbols    []string        `json:"sigil_symbols,omitempty"`
+	SigilNames      []string        `json:"sigil_names,omitempty"`
 	Sender          CapsuleSender   `json:"sender"`
 	Capsule         *ContextCapsule `json:"capsule,omitempty"`
 	Transfer        *TransferRecord `json:"transfer,omitempty"`

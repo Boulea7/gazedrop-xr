@@ -12,15 +12,18 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Boulea7/gazedrop-xr/daemon/internal/discovery"
 	"github.com/Boulea7/gazedrop-xr/daemon/internal/model"
+	"github.com/Boulea7/gazedrop-xr/daemon/internal/notices"
 	"github.com/Boulea7/gazedrop-xr/daemon/internal/server"
+	"github.com/Boulea7/gazedrop-xr/daemon/internal/transfer"
 )
 
 func main() {
 	var (
 		listenAddr       = flag.String("listen", fmt.Sprintf(":%d", model.DefaultPort), "HTTP/WebSocket listen address (e.g. :9499 or 127.0.0.1:9499)")
 		peerForward      string
-		peerID           = flag.String("peer-id", "", "Optional fixed peer ID")
+		peerID           = flag.String("peer-id", "", "Fixed peer ID (default: stored with this companion's staged files)")
 		displayName      = flag.String("name", "", "Public display name advertised over mDNS")
 		deviceKind       = flag.String("kind", "", "Device kind: mac | pico-space-pro | linux | windows")
 		avatarColor      = flag.String("color", "", "Avatar halo hex color (e.g. #00F0FF)")
@@ -37,6 +40,7 @@ func main() {
 		noNotify         = flag.Bool("no-notify", false, "Disable native macOS notifications")
 		_                = flag.String("control-token", "", "Legacy option. Control routes are loopback only.")
 		showVersion      = flag.Bool("version", false, "Print version and exit")
+		showLicenses     = flag.Bool("licenses", false, "Print the included software licenses and exit")
 	)
 	flag.Func("peer-forward", "Run only a device peer relay to an explicit loopback IP and port", func(value string) error {
 		if value == "" {
@@ -47,6 +51,10 @@ func main() {
 	})
 	flag.Parse()
 
+	if *showLicenses {
+		fmt.Print(notices.Licenses)
+		return
+	}
 	if *showVersion {
 		fmt.Printf("gazedropd %s (protocol v%s)\n", server.Version, model.ProtocolVersion)
 		return
@@ -77,6 +85,13 @@ func main() {
 		}
 	}
 
+	if *peerID == "" && transfer.ReceiptRecoverySupported {
+		var err error
+		*peerID, err = discovery.CompanionPeerID(*stagingDir)
+		if err != nil {
+			log.Fatalf("load companion identity: %v", err)
+		}
+	}
 	srv := server.New(server.Config{
 		WebUI:            webUI,
 		StagingDir:       *stagingDir,
@@ -132,8 +147,13 @@ func serve(ctx context.Context, addr string, handler http.Handler, onStop func()
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	// Drain owner decisions before releasing the spool. On timeout the exiting process
+	// retains the lock until the OS has closed its remaining resources.
+	if err := httpServer.Shutdown(shutdownCtx); err != nil {
+		_ = httpServer.Close()
+		return
+	}
 	if onStop != nil {
 		onStop()
 	}
-	_ = httpServer.Shutdown(shutdownCtx)
 }

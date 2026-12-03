@@ -1,52 +1,35 @@
-# GazeDrop XR — PICO Vibe Lab & Space Program 2026 Submission Kit
+# GazeDrop XR · PICO Space Program 2026 参赛材料
 
-> **CN Vibe Lab Prefix / 中国区参赛标题前缀**: `【PICO Space Program 参赛作品】GazeDrop XR —「面壁者 vs 三体人」眼神互传、歧路司万物扫描与 AI Agent 意念互通`  
-> **Global Devpost Track**: Android Track (Kotlin Spatial Compose 6.3.4) · *Best Agentic Workflow* · *Most Viral on Social*  
-> **Repository**: `https://github.com/Boulea7/gazedrop-xr` (MIT License, Open-Source Protocol + Go Daemon + MCP Server)
+**中国区展示标题**　【PICO Space Program 参赛作品】GazeDrop XR · 在头显和 Mac 之间分享文件
 
----
+**English submission title**　GazeDrop XR — File sharing between PICO Space Pro and Mac
 
-## 1. README Showcase Badges
+在头显上截了一张图，可以从系统分享菜单把它发给附近的 Mac。要把电脑上的文件送回头显，则在 Mac 的网页伴侣里选择或拖入文件。双方先核对四个配对符号。文件送达后，接收方查看文件名和大小，再决定保存或拒绝。
 
-```markdown
-[![License: MIT](https://img.shields.io/badge/License-MIT-00f0ff.svg)](LICENSE)
-[![PICO OS 6](https://img.shields.io/badge/PICO%20OS%206-Spatial%20Compose%206.3.4-f59e0b.svg)](android/vibelab.yaml)
-[![MCP Ready](https://img.shields.io/badge/gazedropd-Go%201.24%20%2B%20MCP%20Server-10b981.svg)](skills/gazedrop/SKILL.md)
-[![PXRC-Package-R1001](https://img.shields.io/badge/PXRC--R1001-3--Layer%201024px%20Icon-22c55e.svg)](android/app/src/main/res/drawable/)
-[![Android 16 16KB ELF](https://img.shields.io/badge/Android%2016-arm64--v8a%20%7C%2016KB%20ELF-6366f1.svg)](android/app/build.gradle.kts)
-[![PICO Space Program 2026](https://img.shields.io/badge/PICO%20Space%20Program-2026%20Ready-ec4899.svg)](docs/CONTEST_SUBMISSION_KIT.md)
-```
+On PICO Space Pro, choose GazeDrop from the Android share sheet. On Mac, open the local web companion. Compare the four symbols on both screens, then send a file. Once it arrives, the recipient can save it to Downloads/GazeDrop or decline it.
 
----
+## 评审可验证的体验
 
-## 2. Award Rubric Alignment (CN 100-Pt + Global 4×25%)
+| 操作 | 现场观察 |
+| --- | --- |
+| 选择附近设备并配对 | 两台设备显示相同顺序的四个符号。可用中文或英文读屏逐项核对，然后在发送端点「配对码一致」。 |
+| 选择文件并发送 | 用系统选择器选一张照片，核对预览、名称和大小。发送过程按实际字节更新进度。 |
+| 在文件到达后停留几秒 | 发送端显示「已送达，等待对方保存」。旧版接收端只回报送达时，网页显示「已送达，对方保存状态未知」。 |
+| 接收或拒绝 | 在接收端的「收件箱」决定是否保存。新版设备会把决定回传，发送方能看到「对方已保存」或「已拒绝」。保存的文件可从系统下载目录的 GazeDrop 文件夹打开。 |
 
-| Criterion | GazeDrop XR Implementation |
-| :--- | :--- |
-| **Breakthrough Spatial Concept** | Solves PICO Space Pro's missing cross-device/cross-app drag-and-drop AND brings two iconic sci-fi fantasies to life: **Trisolaran Mutual-Gaze Agent Telepathy** ("不戴 Space Pro 的是面壁者，戴上 Space Pro 的是三体人") + **Kiroshi Optical World/Object Scanner** ("歧路司万物扫描"). |
-| **Cryptographic Trust & Explicit Consent** | Ephemeral **X25519 ECDH** handshake generates an identical **4-symbol Cyber-Sigil** (`◈ ⬡ △ ⌘`) on both peers; incoming files/capsules ALWAYS pause in memory behind a floating **`+40dp Z` Holographic Consent Gate** (`[保存文件/上下文]` / `[派发给我的 Agent]` / `[拒绝]`) with dual-sided 14-family secret redaction — zero silent remote execution. |
-| **Multi-Window & Real Hardware** | Primary `GazeDropRadarDeck` + detached **`GazeDropCapsuleWindow`** for side-by-side `.agctx.json` diff/file/scan dossier review + `GazeDropSophonStage` MR optical scanner; supports eye+pinch, bare hands, and 6DoF Space Controller triggers/haptics + `OnBackInvokedCallback`. |
-| **Agentic Ecosystem Value** | Ships a zero-dep Go daemon (`gazedropd :9499`), CLI (`gazedrop pack/send`), built-in stdio **MCP server (`gazedrop mcp`, 6 tools incl. `gazedrop_scan_analyze`)**, RFC-grade `docs/PROTOCOL.md`, and turnkey `skills/gazedrop/SKILL.md`. |
-| **Package & Release Hygiene** | `arm64-v8a`, 16 KB ELF aligned (`PT_LOAD 0x4000`, `ZIP_STORED`), `PXRC-Package-R1001` 3-layer `1024×1024` icon (`layer_0` `minAlpha == 255`), official `android/vibelab.yaml`, `spatial-lint --strict` 0/0, zero-leak audited. |
+## 2 分 45 秒演示脚本
 
----
+| 时间 | 画面与操作 |
+| --- | --- |
+| 0:00–0:20 | 并排展示头显启动器和 Mac 网页页眉。两端的原创「收件槽」图标都是一张带折角的蓝色文件滑入浅色槽口。 |
+| 0:20–0:50 | 在头显系统文件管理器中选一张允许公开的照片，点「分享」进入 GazeDrop。选择 Mac，在两端核对四个符号及顺序，拍下确认动作。 |
+| 0:50–1:25 | 从头显点发送。让画面依次停在字节进度与送达状态，Mac 此时保留待接收请求。 |
+| 1:25–2:00 | 在 Mac 的「收件箱」检查文件名、大小和配对码，点「确认保存」。打开下载目录里的照片，再切回头显拍下保存回执。 |
+| 2:00–2:45 | 换方向演示。Mac 选择头显并重新核对配对码，选另一份公开样本发送。在头显的「收件箱」点「拒绝」，以 Mac 收到拒绝回执结束。 |
 
-## 3. `<3 Min` Real On-Headset Demo Shotlist (`02:45` Total)
+## 配套素材与核验
 
-| Timecode | Segment | Exact On-Headset Action & Narration |
-| :---: | :--- | :--- |
-| **`0:00 – 0:15`** | **Spatial Wonder Hook** | Open GazeDrop XR on Space Pro: Kiroshi/Sophon LAN Peer Radar immediately surfaces real nearby Mac & Space Pro nodes with live `Claude Code` / `Codex` / `Antigravity` / `Persona` / `Buffin` badges. Lock onto a peer (`1.0s` Kiroshi ring) -> identical 4-symbol Cyber-Sigil (`○ ▽ ❖ ⌘`) + luminous Sophon arc light up -> pinch-beam a file & `.agctx.json` context capsule. |
-| **`0:15 – 0:45`** | **Kiroshi Optical World Scanner** | Toggle **歧路司万物扫描** -> look at a physical desk object/screen -> trigger scan -> live 2077 Kiroshi Dossier card floats beside the object with real vision/metadata specs + 1-pinch **"投送给好友 / 发给我的 Agent"**. |
-| **`0:45 – 1:45`** | **Consent Gate & Multi-Window Agent Handoff** | Show the receiving **`+40dp Z` Holographic Consent Gate** hovering cleanly in front -> open detached **`GazeDropCapsuleWindow`** to inspect the redacted diff/file side-by-side -> tap `[派发给我的 Agent]` -> show verified dispatch receipt & SHA-256 checksum. |
-| **`1:45 – 2:20`** | **Protocol, Redaction & MCP** | Show the mDNS `_gazedrop._tcp` + X25519 + `gazedrop mcp` Mermaid architecture, adversarial `go test -race ./...` security tests, and `spatial-lint --strict` 0/0 pass. |
-| **`2:20 – 2:45`** | **1-Command Setup & Closing** | Show `./scripts/gazedrop-up.sh` + `gazedrop mcp` + Space Pro APK launch; close with MIT open-source invitation. |
-
----
-
-## 4. Vibe Lab Media & Verification Asset Checklist
-
-- [x] `PXRC-Package-R1001` 3-layer `1024×1024` icon (`icon_3d_layer_0/1/2.png` + `icon_3d_sdf_0/1/2.png`, `layer_0` `minAlpha == 255`)
-- [x] `2560×1440` Wide Showcase Banner (`android/assets/banner-wide-2560x1440.png`) derived from verified real on-headset capture (`spacepro system preflight` PASS)
-- [x] `1024×1024` Square Showcase Banner (`android/assets/banner-square-1024x1024.png`) derived from verified real on-headset capture (`spacepro system preflight` PASS)
-- [x] Real on-headset privacy-scrubbed VR demo MP4 (`gazedrop-xr-showcase.mp4`, `1920×1080 @ 30fps`) attached to GitHub Release `v0.1.0` + `<1.8 MB` animated WebP preview (`docs/media/gazedrop-xr-preview.webp`) embedded in `README.md`
-- [x] `spacepro system preflight` (5/5 OK), `spatial-lint --strict` (41 files, 0/0), & zero-leak privacy audit passed
+- 编辑图标或制作封面可使用原创「收件槽」的 SVG。头显启动器的底板、文件和槽面分别成层。[图标原稿](../brand/gazedrop.svg) · [导出和图层说明](../brand/README.md)
+- 现有进度截图来自 `64842fc` 的两个本机隔离伴侣，传输的是 21.3 MB 公开测试照片，使用当时的图标。[实际传输截图](media/transfer-progress.png) · [公开照片来源](https://npgallery.nps.gov/AssetDetail/F44FF828-155D-4519-3E8CDA6F43338416)
+- 核验当前版本时可对照原件与下载件的 SHA-256。搭建与操作步骤见项目首页，v0.1.0 的旧版录像和海报归档在历史发行页。[构建与实机步骤](../README.md) · [历史发行素材](https://github.com/Boulea7/gazedrop-xr/releases/tag/v0.1.0)
+- 项目采用 MIT 许可。网页随构建提供所用组件及图标的署名和许可原文。[项目许可](../LICENSE) · [Web 组件许可](../web/public/third-party-LICENSE.txt) · [Lucide 和 Feather 许可](../web/public/lucide-LICENSE.txt)

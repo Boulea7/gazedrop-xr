@@ -8,11 +8,13 @@ import dev.gazedrop.xr.model.IdentityCard
 import dev.gazedrop.xr.model.InboxItem
 import dev.gazedrop.xr.model.KiroshiScanResult
 import dev.gazedrop.xr.model.KiroshiScanSpec
+import dev.gazedrop.xr.model.PairingSymbols
 import dev.gazedrop.xr.model.TransferRecord
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
@@ -165,18 +167,16 @@ object GazeDropJsonCodec {
 
     fun parseGazeSession(obj: JsonObject): GazeSession {
         val sigil = obj.str("sigil")
-        val symbols = obj.strList("sigil_symbols").ifEmpty {
-            sigil.split(" ").filter { it.isNotBlank() }
-        }
+        val symbols = obj.sigilList("sigil_symbols").ifEmpty { PairingSymbols.glyphs(sigil) }
         return GazeSession(
             sessionId = obj.str("session_id"),
             peerId = obj.str("peer_id"),
             peerName = obj.str("peer_name"),
             peerKind = obj.str("peer_kind").ifBlank { "mac" },
             targetUrl = obj.str("target_url"),
-            sigil = sigil,
+            sigil = PairingSymbols.visible(sigil, symbols),
             sigilSymbols = symbols,
-            sigilNames = obj.strList("sigil_names"),
+            sigilNames = obj.sigilList("sigil_names"),
             sigilFingerprint = obj.str("sigil_fingerprint"),
             status = obj.str("status").ifBlank { "locked" },
             createdAt = obj.str("created_at"),
@@ -266,16 +266,15 @@ object GazeDropJsonCodec {
 
     fun parseInboxItem(obj: JsonObject, isLocalHeadsetInbox: Boolean = false): InboxItem {
         val sigil = obj.str("sigil")
-        val symbols = obj.strList("sigil_symbols").ifEmpty {
-            sigil.split(" ").filter { it.isNotBlank() }
-        }
+        val symbols = obj.sigilList("sigil_symbols").ifEmpty { PairingSymbols.glyphs(sigil) }
         return InboxItem(
             id = obj.str("id"),
             kind = obj.str("kind").ifBlank { "capsule" },
             status = obj.str("status").ifBlank { "pending_approval" },
             sessionId = obj.str("session_id"),
-            sigil = sigil,
+            sigil = PairingSymbols.visible(sigil, symbols),
             sigilSymbols = symbols,
+            sigilNames = obj.sigilList("sigil_names"),
             sender = obj["sender"]?.asObj()?.let(::parseCapsuleSender) ?: CapsuleSender(),
             capsule = obj["capsule"]?.asObj()?.let(::parseContextCapsule),
             transfer = obj["transfer"]?.asObj()?.let(::parseTransferRecord),
@@ -319,4 +318,11 @@ object GazeDropJsonCodec {
     private fun JsonObject.bool(key: String): Boolean? = (this[key] as? JsonPrimitive)?.booleanOrNull
     private fun JsonObject.strList(key: String): List<String> =
         (this[key] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content } ?: emptyList()
+
+    // Preserve positions in malformed metadata so a broken row cannot shift the spoken code.
+    private fun JsonObject.sigilList(key: String): List<String> = when (val value = this[key]) {
+        null, JsonNull -> emptyList()
+        is JsonArray -> value.map { (it as? JsonPrimitive)?.takeIf { part -> part.isString }?.content.orEmpty() }
+        else -> listOf("")
+    }
 }

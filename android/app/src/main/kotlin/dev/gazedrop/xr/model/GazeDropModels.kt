@@ -202,6 +202,7 @@ data class InboxItem(
     val receivedAt: String = "",
     val decidedAt: String = "",
     val isLocalHeadsetInbox: Boolean = false,
+    val sigilNames: List<String> = emptyList(),
 )
 
 data class LocalScreenshotItem(
