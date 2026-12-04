@@ -70,7 +70,7 @@ private inline fun <reified T> Context.host(): T? {
 private fun Picker.permissions() = if (this is Picker.Place) arrayOf(SpatialPermission) else arrayOf(SpatialPermission, EyePermission)
 
 @Composable
-fun GazeDropSophonStageScreen(controller: GazeDropController, modifier: Modifier = Modifier) {
+fun GazeDropRelayStageScreen(controller: GazeDropController, modifier: Modifier = Modifier) {
     val navigator = LocalSpatialNavigator.current
     val scope = rememberCoroutineScope()
     val context = LocalContext.current

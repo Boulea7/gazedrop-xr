@@ -162,7 +162,7 @@ func TestEndToEndPeerGazeLockFileAndCapsuleConsent(t *testing.T) {
 		t.Fatalf("received file mismatch on Node B: err=%v", err)
 	}
 
-	// 3. Node A beams a Trisolaran Agent Context Capsule to Node B.
+	// 3. Node A beams an Agent Context Capsule to Node B.
 	capReq, _ := json.Marshal(map[string]any{
 		"target_url":    tsB.URL,
 		"session_id":    sessA.SessionID,

@@ -61,7 +61,7 @@ type ApproveOptions struct {
 	TargetAgent string // claude-code | codex | antigravity | persona | buffin | auto
 }
 
-// InboxManager enforces the Trisolaran Consent Gate:
+// InboxManager enforces the Agent Capsule Consent Gate:
 // received capsules are held in memory as pending_approval and are NEVER written
 // to ~/.gazedrop/inbox/ or dispatched to any local Agent until explicitly approved.
 type InboxManager struct {

@@ -102,7 +102,7 @@ func (s GazeSession) MatchesDestination(peerID, targetURL string) bool {
 		(peerID == "" || s.PeerID == peerID)
 }
 
-// CapsuleSender identifies who beamed a Trisolaran Agent Context Capsule.
+// CapsuleSender identifies who beamed an Agent Context Capsule.
 type CapsuleSender struct {
 	PeerID      string `json:"peer_id"`
 	DisplayName string `json:"display_name"`
@@ -111,7 +111,7 @@ type CapsuleSender struct {
 	Sigil       string `json:"sigil,omitempty"`
 }
 
-// ContextCapsule is the structured .agctx.json payload for Trisolaran Agent Context Telepathy.
+// ContextCapsule is the structured .agctx.json payload for Agent Context Relay.
 type ContextCapsule struct {
 	Version      string            `json:"version"`
 	ID           string            `json:"id,omitempty"`

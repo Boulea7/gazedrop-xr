@@ -14,10 +14,10 @@ import com.pico.spatial.ui.platform.resize.ContainerResizeType
 import dev.gazedrop.xr.state.GazeDropController
 import dev.gazedrop.xr.ui.GazeDropCapsuleInspectorWindow
 import dev.gazedrop.xr.ui.GazeDropHudScreen
-import dev.gazedrop.xr.ui.GazeDropSophonStageScreen
+import dev.gazedrop.xr.ui.GazeDropRelayStageScreen
 
 const val GAZEDROP_CAPSULE_WINDOW_ID = "GazeDropCapsuleWindow"
-const val GAZEDROP_SOPHON_STAGE_ID = "GazeDropSophonStage"
+const val GAZEDROP_RELAY_STAGE_ID = "GazeDropRelayStage"
 
 fun gazeDropSpatialApp(
     scope: SpatialAppScope,
@@ -43,11 +43,11 @@ fun gazeDropSpatialApp(
     }
 
     Stage(
-        id = GAZEDROP_SOPHON_STAGE_ID,
+        id = GAZEDROP_RELAY_STAGE_ID,
         immersion = Immersion(0, 0, 100),
     ) {
         PicoTheme {
-            GazeDropSophonStageScreen(controller = controller)
+            GazeDropRelayStageScreen(controller = controller)
         }
     }
 }

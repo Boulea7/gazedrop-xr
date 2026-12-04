@@ -53,7 +53,7 @@ spatial:
       form: "planar"
     - id: "GazeDropCapsuleWindow"
       form: "planar"
-    - id: "GazeDropSophonStage"
+    - id: "GazeDropRelayStage"
       form: "stage"
       style: "mixed"
   icon_spec: "PXRC-Package-R1001"

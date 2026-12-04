@@ -273,7 +273,7 @@ The local `GET /api/v1/transfers/{id}` refreshes pending outbound receipts. The 
 
 ---
 
-## 5. Trisolaran Agent Context Capsule (`.agctx.json`) Schema
+## 5. Agent Context Capsule (`.agctx.json`) Schema
 
 Context Capsules package structured AI workspace state for peer-to-peer handoff without transmitting raw credentials or full repository trees.
 
@@ -549,7 +549,7 @@ The PICO OS 6 app (`dev.gazedrop.xr`) registers the custom URI scheme:
 gazedrop://beam?peer=<peer_id_or_name>&host=<optional_lan_ip>&name=<optional_display_name>&kind=<optional_device_kind>&addr=<optional_host_port>
 ```
 
-Used by companion spatial tools (such as NetSight MR's Cyber Optics scanner) to jump directly into GazeDrop XR with the target LAN peer pre-selected on the Sophon Radar.
+Used by companion spatial tools (such as NetSight MR's Cyber Optics scanner) to jump directly into GazeDrop XR with the target LAN peer pre-selected on the Relay Radar.
 
 ---
 

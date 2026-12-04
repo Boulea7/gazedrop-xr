@@ -52,7 +52,7 @@ import com.pico.spatial.ui.platform.ability.UpperLimbRenderMode
 import com.pico.spatial.ui.platform.containers.LocalSpatialNavigator
 import com.pico.spatial.ui.platform.containers.StageStyle
 import dev.gazedrop.xr.R
-import dev.gazedrop.xr.GAZEDROP_SOPHON_STAGE_ID
+import dev.gazedrop.xr.GAZEDROP_RELAY_STAGE_ID
 import dev.gazedrop.xr.model.AppLocale
 import dev.gazedrop.xr.model.DaemonConnectionState
 import dev.gazedrop.xr.model.DeliveryFailure
@@ -77,7 +77,7 @@ fun GazeDropHudScreen(controller: GazeDropController, modifier: Modifier = Modif
     val scope = rememberCoroutineScope()
     SharingWindow(controller, modifier, onOpenStage = {
         scope.launch {
-            runCatching { navigator.openStage(GAZEDROP_SOPHON_STAGE_ID, StageStyle.Mixed, Bundle(), UpperLimbRenderMode.Default) }
+            runCatching { navigator.openStage(GAZEDROP_RELAY_STAGE_ID, StageStyle.Mixed, Bundle(), UpperLimbRenderMode.Default) }
                 .onFailure { controller.showStageUnavailable() }
         }
     })

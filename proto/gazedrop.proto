@@ -75,7 +75,7 @@ message GazeSession {
   string expires_at = 12;
 }
 
-// Trisolaran Agent Context Capsule (.agctx.json)
+// Agent Context Capsule (.agctx.json)
 message CapsuleSender {
   string peer_id = 1;
   string display_name = 2;

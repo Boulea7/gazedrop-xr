@@ -41,7 +41,7 @@ import kotlinx.serialization.json.put
 /**
  * Lightweight zero-dependency LAN P2P receiver bound on port 9498 (never colliding with
  * `adb reverse tcp:9499`!). Enables any Mac or colleague's Space Pro on LAN to run authentic
- * X25519 Gaze-Lock handshakes and beam files or Trisolaran Agent Context Capsules directly
+ * X25519 Gaze-Lock handshakes and beam files or Agent Context Capsules directly
  * into this headset's Floating +40dp Z Holographic Consent Gate.
  */
 class LocalPeerReceiverServer internal constructor(

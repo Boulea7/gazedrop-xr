@@ -22,12 +22,12 @@ import kotlin.math.min
 import kotlin.math.sin
 
 /**
- * Original copyright-clean AGSL GPU shaders inspired by OptiScan cyber-optics & Trisolaran Sophons:
+ * Original copyright-clean AGSL GPU shaders for the GazeDrop optics and relay HUD:
  * 1. RADAR_SWEEP_AGSL: Rotating cyan/amber phosphor radar sweep + concentric orbital grids.
  * 2. OPTISCAN_LOCK_RING_AGSL: 1.0s contracting 4-corner bracket reticle + 12-segment optical lock ring.
- * 3. SOPHON_BEAM_ARC_AGSL: High-velocity neon Bézier data-stream arc with traveling Sophon packets.
+ * 3. RELAY_BEAM_ARC_AGSL: High-velocity neon Bézier data-stream arc with traveling relay packets.
  */
-object SophonAgslShaders {
+object GazeOpticsShaders {
     const val RADAR_SWEEP_AGSL: String = """
         uniform float2 uResolution;
         uniform float uTime;
@@ -64,7 +64,7 @@ object SophonAgslShaders {
             float trail = exp(-diff * 2.8) * inside * (0.28 * (0.35 + 0.65 * nr));
             float leading = smoothstep(0.032, 0.0, diff) * inside * 0.75;
 
-            // Subtle Sophon radial pulse expanding outward
+            // Subtle relay radial pulse expanding outward
             float pulseR = fract(uTime * 0.28);
             float pulse = smoothstep(3.0, 0.0, abs(nr - pulseR) * maxR) * (1.0 - pulseR) * 0.35;
 
@@ -124,7 +124,7 @@ object SophonAgslShaders {
         }
     """
 
-    const val SOPHON_BEAM_ARC_AGSL: String = """
+    const val RELAY_BEAM_ARC_AGSL: String = """
         uniform float2 uResolution;
         uniform float2 uStart;
         uniform float2 uControl;
@@ -160,7 +160,7 @@ object SophonAgslShaders {
             float core = smoothstep(3.6, 0.6, minDist) * mix(0.28, 1.0, activeMask);
             float halo = exp(-minDist * 0.13) * 0.58 * mix(0.25, 1.0, activeMask);
 
-            // 3 traveling glowing Sophon data packets racing along the arc
+            // 3 traveling glowing relay data packets racing along the arc
             float p1 = exp(-pow(fract(bestT - uTime * 1.15) - 0.5, 2.0) * 110.0);
             float p2 = exp(-pow(fract(bestT - uTime * 1.15 + 0.33) - 0.5, 2.0) * 110.0);
             float p3 = exp(-pow(fract(bestT - uTime * 1.15 + 0.66) - 0.5, 2.0) * 110.0);
@@ -221,9 +221,9 @@ private fun OptiScanRadarAgslApi33(
     beamProgress: Float,
     modifier: Modifier = Modifier,
 ) {
-    val radarShader = remember { RuntimeShader(SophonAgslShaders.RADAR_SWEEP_AGSL) }
-    val lockShader = remember { RuntimeShader(SophonAgslShaders.OPTISCAN_LOCK_RING_AGSL) }
-    val beamShader = remember { RuntimeShader(SophonAgslShaders.SOPHON_BEAM_ARC_AGSL) }
+    val radarShader = remember { RuntimeShader(GazeOpticsShaders.RADAR_SWEEP_AGSL) }
+    val lockShader = remember { RuntimeShader(GazeOpticsShaders.OPTISCAN_LOCK_RING_AGSL) }
+    val beamShader = remember { RuntimeShader(GazeOpticsShaders.RELAY_BEAM_ARC_AGSL) }
     val cyan = GazeDropPalette.Accent
     val amber = GazeDropPalette.Secondary
 

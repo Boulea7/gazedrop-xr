@@ -47,7 +47,7 @@ func TestReceiveStreamSHA256AndCollisionHandling(t *testing.T) {
 		Notifier:     notify.New(false),
 	})
 
-	payload := []byte("GazeDrop XR high-speed LAN payload — 面壁者 vs 三体人")
+	payload := []byte("GazeDrop XR high-speed LAN payload — look-to-lock relay")
 	sum := sha256.Sum256(payload)
 	hexSum := hex.EncodeToString(sum[:])
 

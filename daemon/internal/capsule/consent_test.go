@@ -53,7 +53,7 @@ func syntheticSecrets() map[string]string {
 func TestAdversarialSecretRedactionMatrix(t *testing.T) {
 	secrets := syntheticSecrets()
 	var lines []string
-	lines = append(lines, "safe-heading: GazeDrop XR Trisolaran Context Capsule")
+	lines = append(lines, "safe-heading: GazeDrop XR Agent Context Capsule")
 	for name, val := range secrets {
 		lines = append(lines, name+" => "+val)
 	}
@@ -86,7 +86,7 @@ func TestAdversarialSecretRedactionMatrix(t *testing.T) {
 			t.Fatalf("secret fragment %q leaked after RedactText:\n%s", needle, cleaned)
 		}
 	}
-	if !strings.Contains(cleaned, "GazeDrop XR Trisolaran Context Capsule") {
+	if !strings.Contains(cleaned, "GazeDrop XR Agent Context Capsule") {
 		t.Fatalf("benign technical text was unexpectedly stripped")
 	}
 	if !strings.Contains(cleaned, capsule.RedactedPlaceholder) {
@@ -101,7 +101,7 @@ func TestPackWorkspaceBlocksSensitiveFilesAndPathTraversal(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	repoDir := filepath.Join(parentDir, "trisolaran-project")
+	repoDir := filepath.Join(parentDir, "relay-project")
 	if err := os.MkdirAll(filepath.Join(repoDir, ".ssh"), 0o755); err != nil {
 		t.Fatal(err)
 	}
