@@ -52,28 +52,32 @@ type Config struct {
 	// to present X-GazeDrop-Control-Token with the same value. Empty keeps the
 	// loopback-only boundary for backward compatibility with the same-origin Web
 	// companion and local CLI defaults.
-	ControlToken   string
-	HTTPClient     *http.Client
-	DispatchFn     capsule.DispatchFunc
-	AgentScannerFn func(context.Context) []model.ActiveAgent
-	ScanOptions    scan.Options
+	ControlToken string
+	// HandshakeLimiter optionally overrides the default per-IP handshake rate
+	// limiter (used by tests). Nil installs handshake.NewRateLimiter defaults.
+	HandshakeLimiter *handshake.RateLimiter
+	HTTPClient       *http.Client
+	DispatchFn       capsule.DispatchFunc
+	AgentScannerFn   func(context.Context) []model.ActiveAgent
+	ScanOptions      scan.Options
 }
 
 // Server owns all GazeDrop XR subsystems and exposes the REST + WebSocket API.
 type Server struct {
-	cfg         Config
-	startedAt   time.Time
-	Hub         *events.Hub
-	Registry    *discovery.Registry
-	Handshake   *handshake.Manager
-	Transfer    *transfer.Manager
-	Inbox       *capsule.InboxManager
-	Scanner     *scan.Analyzer
-	Notifier    *notify.Notifier
-	handler     http.Handler
-	stopCleanup context.CancelFunc
-	cleanupDone chan struct{}
-	receiptLock *os.File
+	cfg            Config
+	startedAt      time.Time
+	Hub            *events.Hub
+	Registry       *discovery.Registry
+	Handshake      *handshake.Manager
+	handshakeLimit *handshake.RateLimiter
+	Transfer       *transfer.Manager
+	Inbox          *capsule.InboxManager
+	Scanner        *scan.Analyzer
+	Notifier       *notify.Notifier
+	handler        http.Handler
+	stopCleanup    context.CancelFunc
+	cleanupDone    chan struct{}
+	receiptLock    *os.File
 }
 
 // New constructs a fully wired GazeDrop XR server.
@@ -112,6 +116,10 @@ func New(cfg Config) *Server {
 	peerClient := *httpClient
 	peerClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	hs := handshake.NewManager(&peerClient)
+	hsLimit := cfg.HandshakeLimiter
+	if hsLimit == nil {
+		hsLimit = handshake.NewRateLimiter(handshake.DefaultHandshakeRateLimit, handshake.DefaultHandshakeRateWindow)
+	}
 	inbox := capsule.NewInboxManager(capsule.InboxOptions{
 		LocalPeerID:   reg.Self().PeerID,
 		PairingActive: func(id string) bool { p, ok := hs.Get(id); return ok && p.Status == "locked" },
@@ -148,15 +156,16 @@ func New(cfg Config) *Server {
 	scanner := scan.NewAnalyzer(cfg.ScanOptions)
 
 	s := &Server{
-		cfg:       cfg,
-		startedAt: time.Now().UTC(),
-		Hub:       hub,
-		Registry:  reg,
-		Handshake: hs,
-		Transfer:  xfer,
-		Inbox:     inbox,
-		Scanner:   scanner,
-		Notifier:  notifier,
+		cfg:            cfg,
+		startedAt:      time.Now().UTC(),
+		Hub:            hub,
+		Registry:       reg,
+		Handshake:      hs,
+		handshakeLimit: hsLimit,
+		Transfer:       xfer,
+		Inbox:          inbox,
+		Scanner:        scanner,
+		Notifier:       notifier,
 	}
 
 	hub.SetSnapshotProvider(func() any {
@@ -336,7 +345,11 @@ func (s *Server) handleSelf(w http.ResponseWriter, r *http.Request) {
 	card := s.Registry.Self()
 	card.Capabilities = append(card.Capabilities, capsule.TextExcerptKind)
 	if !isLoopbackRemote(r.RemoteAddr) || !isLoopbackRemote(r.Host) {
+		// LAN peers only need identity, capabilities and reachable addresses
+		// (the receipt peer-match reads peer_id). Do not expose local agent
+		// activity or the OS-hostname-derived mDNS target over the HTTP face.
 		card.ActiveAgents = nil
+		card.Hostname = ""
 	}
 	writeJSON(w, http.StatusOK, card)
 }
@@ -400,6 +413,10 @@ func (s *Server) handlePeerAnnounce(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleHandshakeInit(w http.ResponseWriter, r *http.Request) {
+	if !s.handshakeLimit.Allow(clientRateKey(r.RemoteAddr)) {
+		writeError(w, http.StatusTooManyRequests, "too many handshake requests from this address; slow down")
+		return
+	}
 	var req model.HandshakeInitRequest
 	if err := json.NewDecoder(io.LimitReader(r.Body, 32*1024)).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid handshake init JSON")
@@ -415,6 +432,10 @@ func (s *Server) handleHandshakeInit(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleHandshakeConfirm(w http.ResponseWriter, r *http.Request) {
+	if !s.handshakeLimit.Allow(clientRateKey(r.RemoteAddr)) {
+		writeError(w, http.StatusTooManyRequests, "too many handshake requests from this address; slow down")
+		return
+	}
 	var req model.HandshakeConfirmRequest
 	if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid handshake confirm JSON")
@@ -427,6 +448,16 @@ func (s *Server) handleHandshakeConfirm(w http.ResponseWriter, r *http.Request) 
 	}
 	s.Hub.Publish("gaze_lock.established", sess)
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// clientRateKey normalizes a TCP peer address to its IP host for per-IP rate
+// limiting. Hostnames and unparseable values fall back to the raw address.
+func clientRateKey(remoteAddr string) string {
+	host, _, err := net.SplitHostPort(remoteAddr)
+	if err != nil {
+		return strings.TrimSpace(remoteAddr)
+	}
+	return strings.Trim(host, "[]")
 }
 
 func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
