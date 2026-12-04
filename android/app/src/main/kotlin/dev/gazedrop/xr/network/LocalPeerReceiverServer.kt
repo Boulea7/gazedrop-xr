@@ -52,6 +52,8 @@ class LocalPeerReceiverServer internal constructor(
     private val onIncomingConsentItem: (InboxItem) -> Unit,
     private val onIncomingProgress: (String, IncomingFileProgress?) -> Unit = { _, _ -> },
     private val clock: () -> Instant = { Instant.now() },
+    // T40: inject a budgeted staging instance in tests; production uses the 64-entry / 2 GiB defaults.
+    private val staging: IncomingFileStaging = IncomingFileStaging(stagingDirectory),
 ) {
     constructor(
         context: Context,
@@ -73,7 +75,6 @@ class LocalPeerReceiverServer internal constructor(
     private val sessions = ConcurrentHashMap<String, ActiveInboundSession>()
     private data class PendingFile(val file: File, val record: TransferRecord)
 
-    private val staging = IncomingFileStaging(stagingDirectory)
     private val pendingFiles = ConcurrentHashMap<String, PendingFile>()
     private val receipts = ConcurrentHashMap<String, TransferRecord>()
     // G1/T03: a receiver may approve long after the pairing TTL (max 1h) lapses. The file
