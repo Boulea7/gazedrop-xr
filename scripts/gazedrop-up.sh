@@ -1,14 +1,35 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-BIN="${ROOT_DIR}/daemon/bin/gazedropd"
+# Launcher for the GazeDrop daemon. Supports two layouts (T10 alignment):
+#   * Repository checkout: scripts/gazedrop-up.sh, binary at daemon/bin/gazedropd
+#     (built on demand) and the web build at web/dist (served via --web-dir when
+#     present).
+#   * Packaged macOS companion: gazedrop-up.sh at the package root next to
+#     bin/gazedropd and web/ (produced by packaging/macos/build-package.sh).
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+if [[ -x "${SCRIPT_DIR}/bin/gazedropd" ]]; then
+  ROOT_DIR="${SCRIPT_DIR}"
+  BIN="${ROOT_DIR}/bin/gazedropd"
+  WEB_DIR="${ROOT_DIR}/web"
+elif [[ -x "${SCRIPT_DIR}/../daemon/bin/gazedropd" || -d "${SCRIPT_DIR}/../daemon" ]]; then
+  ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+  BIN="${ROOT_DIR}/daemon/bin/gazedropd"
+  WEB_DIR="${ROOT_DIR}/web/dist"
+else
+  ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+  BIN="${ROOT_DIR}/daemon/bin/gazedropd"
+  WEB_DIR="${ROOT_DIR}/web/dist"
+fi
+
 LISTEN="${GAZEDROP_LISTEN:-:9499}"
 LOG_DIR="${HOME}/Library/Logs/gazedrop-xr"
 LOG_FILE="${LOG_DIR}/gazedropd.log"
 
 # Allow --listen <addr> or --listen=<addr> passed in "$@" to override GAZEDROP_LISTEN for health checks.
 HAS_LISTEN_ARG=0
+HAS_WEB_DIR_ARG=0
 PREV_IS_LISTEN=0
 for arg in "$@"; do
   if [[ "${PREV_IS_LISTEN}" == "1" ]]; then
@@ -24,6 +45,12 @@ for arg in "$@"; do
     --listen=*|-listen=*)
       HAS_LISTEN_ARG=1
       LISTEN="${arg#*=}"
+      ;;
+    --web-dir|-web-dir)
+      HAS_WEB_DIR_ARG=1
+      ;;
+    --web-dir=*|-web-dir=*)
+      HAS_WEB_DIR_ARG=1
       ;;
   esac
 done
@@ -51,6 +78,12 @@ CMD_ARGS=()
 if [[ "${HAS_LISTEN_ARG}" == "0" ]]; then
   CMD_ARGS+=(--listen "${LISTEN}")
 fi
+# Serve the bundled/built web companion on the same port unless the caller
+# explicitly chose a web directory (or no web build exists).
+if [[ "${HAS_WEB_DIR_ARG}" == "0" && -f "${WEB_DIR}/index.html" ]]; then
+  CMD_ARGS+=(--web-dir "${WEB_DIR}")
+  echo "Serving web companion from ${WEB_DIR}"
+fi
 nohup "${BIN}" "${CMD_ARGS[@]}" "$@" </dev/null >"${LOG_FILE}" 2>&1 &
 PID=$!
 
@@ -59,6 +92,9 @@ for _ in $(seq 1 20); do
     echo "gazedropd started (PID ${PID}, health: ${HEALTH_URL}, log: ${LOG_FILE})"
     curl -s "${HEALTH_URL}"
     echo
+    if [[ -f "${WEB_DIR}/index.html" ]]; then
+      echo "Web companion: http://127.0.0.1:${PORT}/"
+    fi
     exit 0
   fi
   sleep 0.25
