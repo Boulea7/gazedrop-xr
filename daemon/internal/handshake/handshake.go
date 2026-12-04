@@ -27,9 +27,14 @@ import (
 const (
 	DefaultTTLSeconds = 300
 	MinTTLSeconds     = 30
-	MaxTTLSeconds     = 900
-	NonceLen          = 16
-	X25519KeyLen      = 32
+	// MaxTTLSeconds bounds the live pairing session (init/confirm and the
+	// upload window). It deliberately does not bound durable receiver receipt
+	// decision queries: those are authorized by the receipt HMAC and kept for
+	// transfer.receiptRetention (24h), so a slow owner decision past the
+	// pairing TTL remains observable to the original sender (G1/T02).
+	MaxTTLSeconds = 900
+	NonceLen      = 16
+	X25519KeyLen  = 32
 )
 
 // SigilPalette defines the 16 high-contrast geometric glyphs used for 4-symbol Cyber-Sigils.
@@ -169,6 +174,10 @@ func NewManager(httpClient *http.Client) *Manager {
 	}
 }
 
+// clampTTL normalizes a requested pairing lifetime to [MinTTLSeconds,
+// MaxTTLSeconds], defaulting to DefaultTTLSeconds for non-positive requests.
+// The clamped value expires the in-memory handshake session only; persisted
+// receipt decisions outlive it under the 24h receipt retention contract.
 func clampTTL(seconds int) time.Duration {
 	if seconds <= 0 {
 		seconds = DefaultTTLSeconds

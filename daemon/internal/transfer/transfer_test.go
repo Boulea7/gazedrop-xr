@@ -47,7 +47,7 @@ func TestReceiveStreamSHA256AndCollisionHandling(t *testing.T) {
 		Notifier:     notify.New(false),
 	})
 
-	payload := []byte("GazeDrop XR high-speed LAN payload — 面壁者 vs 三体人")
+	payload := []byte("GazeDrop XR high-speed LAN payload — look-to-lock relay")
 	sum := sha256.Sum256(payload)
 	hexSum := hex.EncodeToString(sum[:])
 
@@ -247,6 +247,12 @@ func TestReceiptDecisionMustBelongToTheDeliveredFile(t *testing.T) {
 		"missing pairing":      func(r *model.TransferRecord) { r.SessionID = "" },
 		"different checksum":   func(r *model.TransferRecord) { r.SHA256 = strings.Repeat("c", 64) },
 		"different size":       func(r *model.TransferRecord) { r.TotalBytes++ },
+		"different byte count": func(r *model.TransferRecord) { r.BytesSent++ },
+		"different peer":       func(r *model.TransferRecord) { r.PeerID = "other" },
+		"wrong direction":      func(r *model.TransferRecord) { r.Direction = "send" },
+		"pending with decision": func(r *model.TransferRecord) {
+			r.Status, r.RecipientDecision = "pending_approval", "saved"
+		},
 		"conflicting decision": func(r *model.TransferRecord) { r.RecipientDecision = "rejected" },
 	} {
 		t.Run(name, func(t *testing.T) {

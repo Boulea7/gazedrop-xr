@@ -76,7 +76,10 @@ class ExcerptDraftTest {
         }
         assertEquals(DeliveryPhase.SAVED, pending.afterExcerptReceipt(row.copy(status = "saved"), "note").phase)
         assertEquals(DeliveryPhase.DECLINED, pending.afterExcerptReceipt(row.copy(status = "rejected"), "note").phase)
-        assertEquals(DeliveryPhase.UNKNOWN, pending.stopChecking().phase)
+        val expired = pending.stopChecking(ReceiptEnd.PAIRING_EXPIRED)
+        assertEquals(DeliveryPhase.DELIVERED, expired.phase)
+        assertTrue(expired.deliveryAcknowledged)
+        assertEquals(ReceiptEnd.PAIRING_EXPIRED, expired.receiptEnd)
     }
 
     @Test fun explicitSaveWritesExactUtf8AndRetryDoesNotDuplicateOrOverwrite() {

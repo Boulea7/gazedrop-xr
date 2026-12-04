@@ -32,13 +32,15 @@ func main() {
 		legacyPendingDir = flag.String("legacy-pending-dir", "", "Private absolute directory of exported legacy pending inbox capsules (reject only)")
 		webDir           = flag.String("web-dir", "", "Optional built companion web/dist directory for the loopback owner")
 		inboxDir         = flag.String("inbox-dir", "", "Directory for approved context capsules (default ~/.gazedrop/inbox)")
+		bundleDir        = flag.String("bundle-dir", "", "Directory for approved Context Bundle v2 archives and staging (default ~/.gazedrop/bundles)")
 		_                = flag.String("file-consent", "prompt", "Legacy option. Received files always require approval.")
 		syncClipboard    = flag.Bool("sync-clipboard", false, "Copy approved clipboard text to local OS clipboard")
 		dispatchExec     = flag.Bool("dispatch-exec", false, "Execute local AI Agent CLI automatically after explicit capsule dispatch approval")
 		noMDNS           = flag.Bool("no-mdns", false, "Disable _gazedrop._tcp.local. mDNS advertiser & browser")
 		noAgentScan      = flag.Bool("no-agent-scan", false, "Disable live local AI agent process scanning")
 		noNotify         = flag.Bool("no-notify", false, "Disable native macOS notifications")
-		_                = flag.String("control-token", "", "Legacy option. Control routes are loopback only.")
+		notifyLocale     = flag.String("notify-locale", "", "Notification language: zh-CN or en (default: GAZEDROP_LOCALE/LANG, then zh-CN)")
+		controlToken     = flag.String("control-token", os.Getenv("GAZEDROP_CONTROL_TOKEN"), "Optional shared secret required by loopback control routes (also GAZEDROP_CONTROL_TOKEN)")
 		showVersion      = flag.Bool("version", false, "Print version and exit")
 		showLicenses     = flag.Bool("licenses", false, "Print the included software licenses and exit")
 	)
@@ -103,11 +105,14 @@ func main() {
 		AvatarColor:      *avatarColor,
 		DownloadsDir:     *downloadsDir,
 		InboxDir:         *inboxDir,
+		BundleDir:        *bundleDir,
 		SyncClipboard:    *syncClipboard,
 		DispatchExec:     *dispatchExec,
 		DisableMDNS:      *noMDNS,
 		DisableScan:      *noAgentScan,
 		DisableNotify:    *noNotify,
+		NotifyLocale:     *notifyLocale,
+		ControlToken:     *controlToken,
 	})
 
 	if err := srv.Start(ctx); err != nil {

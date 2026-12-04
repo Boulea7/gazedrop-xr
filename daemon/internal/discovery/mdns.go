@@ -125,15 +125,15 @@ func NewRegistry(opts Options) *Registry {
 	}
 	hostname, _ := os.Hostname()
 	hostname = strings.TrimSuffix(hostname, ".local")
-	if strings.TrimSpace(opts.DisplayName) == "" {
-		if hostname != "" {
-			opts.DisplayName = hostname
-		} else {
-			opts.DisplayName = "GazeDrop Node"
-		}
-	}
 	if strings.TrimSpace(opts.PeerID) == "" {
 		opts.PeerID = generatePeerID(opts.DeviceKind)
+	}
+	if strings.TrimSpace(opts.DisplayName) == "" {
+		// T41/M8 privacy: the OS hostname often contains the owner's real name
+		// or organization (e.g. "Zhang's MacBook Pro", "Acme-MacBook"). It must
+		// not be broadcast as the default display name over mDNS TXT or served
+		// on the LAN self face. An explicit --name remains the owner's choice.
+		opts.DisplayName = PrivacyDisplayName(opts.DeviceKind, opts.PeerID)
 	}
 	if strings.TrimSpace(opts.AvatarColor) == "" {
 		opts.AvatarColor = defaultAvatarColor(opts.DeviceKind)

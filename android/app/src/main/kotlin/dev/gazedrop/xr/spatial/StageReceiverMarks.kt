@@ -27,33 +27,29 @@ internal data class ReceiverMark(
 internal class StageReceiverMarks(context: Context) {
     val entries = mutableStateMapOf<String, ReceiverMark>()
     // Only UUIDs awaiting SDK removal survive interruptions. No peer binding, pose or eye data is stored.
-    private val cleanup = context.applicationContext.getSharedPreferences("stage_anchor_cleanup", Context.MODE_PRIVATE)
+    private val removalQueue = AnchorRemovalQueue(SharedPrefsAnchorRemovalStore(context))
     private var closed = false
 
-    private fun pending() = cleanup.getStringSet("remove", emptySet()).orEmpty().toMutableSet()
-
-    private fun rememberRemoval(id: UUID): Boolean {
-        val ids = pending()
-        ids.add(id.toString())
-        return cleanup.edit().putStringSet("remove", ids).commit()
-    }
-
     private suspend fun remove(id: UUID) {
-        if (WorldTrackingManager.removeAnchor(id) is WorldTrackingResult.Success) {
-            val ids = pending()
-            ids.remove(id.toString())
-            cleanup.edit().putStringSet("remove", ids).apply()
+        // T33/M2: only a confirmed Success prunes the durable outbox here; anchors
+        // reported gone by subscription/load paths are pruned via reclaim(). The
+        // queue cap in prepare() guarantees a stuck error set cannot lock the flow.
+        val result = try {
+            WorldTrackingManager.removeAnchor(id)
+        } catch (_: Throwable) {
+            null
         }
+        if (result is WorldTrackingResult.Success) removalQueue.acknowledge(id)
     }
 
     // Called only after the wearer has entered the marker flow and granted spatial permission.
     suspend fun prepare() {
-        val live = entries.values.map { it.uuid.toString() }.toSet()
-        for (raw in pending() - live) {
-            val id = runCatching { UUID.fromString(raw) }.getOrNull() ?: continue
-            remove(id)
-        }
-        if (closed || pending().size >= 12) throw StageUnavailable(SpatialProblem.ANCHOR)
+        if (closed) throw StageUnavailable(SpatialProblem.ANCHOR)
+        val live = entries.values.map { it.uuid }.toSet()
+        for (id in removalQueue.staleIds(live)) remove(id)
+        // Reclaim successful acks, observed-gone/malformed entries and any backlog
+        // past the cap. This replaces the old hard `pending().size >= 12` gate (T33).
+        removalQueue.reclaim(live)
     }
 
     suspend fun place(peer: SpatialReceiver, pose: ControllerPose) {
@@ -65,8 +61,8 @@ internal class StageReceiverMarks(context: Context) {
             val anchor = (result as? WorldTrackingResult.Success)?.data ?: throw StageUnavailable(SpatialProblem.ANCHOR)
             val id = anchor.anchorUUID
             val point = anchor.transform.position.stagePoint()
-            val remembered = rememberRemoval(id)
-            if (!remembered || !point.valid || (point - pose.position.stagePoint()).length > .18f || closed || caller?.isActive != true) {
+            removalQueue.remember(id)
+            if (!point.valid || (point - pose.position.stagePoint()).length > .18f || closed || caller?.isActive != true) {
                 remove(id)
                 if (closed || caller?.isActive == false) throw CancellationException()
                 throw StageUnavailable(SpatialProblem.ANCHOR)
@@ -95,7 +91,13 @@ internal class StageReceiverMarks(context: Context) {
             val anchors = (response as? WorldTrackingResult.Success)?.data ?: throw StageUnavailable(SpatialProblem.ANCHOR)
             val located = anchors.mapTo(mutableSetOf()) { it.anchorUUID }
             for (anchor in anchors) if (anchor.anchorUUID !in changed) updateMark(anchor, false)
+            val dropped = entries.entries
+                .filter { it.value.uuid !in located && it.value.uuid !in changed }
+                .map { it.value.uuid }
+                .toSet()
             entries.entries.removeAll { it.value.uuid !in located && it.value.uuid !in changed }
+            // The load diff no longer reports these anchors; prune the durable outbox too (T33/M2).
+            removalQueue.reclaim(live = entries.values.map { it.uuid }.toSet(), observedGone = dropped)
             if (entries.isEmpty()) throw StageUnavailable(SpatialProblem.ANCHOR)
             block()
         } finally {
@@ -108,6 +110,8 @@ internal class StageReceiverMarks(context: Context) {
         val position = anchor.transform.position.stagePoint()
         if (removed || !position.valid) {
             entries.remove(old.peer.id)
+            // The SDK delivered a REMOVED event; the durable deletion outbox can prune this UUID (T33/M2).
+            if (removed) removalQueue.acknowledge(anchor.anchorUUID)
         } else if (position != old.point) {
             entries[old.peer.id] = old.copy(point = position, aligned = old.aligned && (position - old.point).length < .07f)
         }

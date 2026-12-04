@@ -100,6 +100,12 @@ func identityField(s string) bool {
 		strings.IndexFunc(s, func(c rune) bool { return c < 0x20 || c == 0x7f }) < 0
 }
 
+// senderLabel canonicalizes a peer display name for the receiver journal.
+// Control and format runes are dropped, surrounding whitespace is trimmed and
+// the result is capped at 128 runes. Trimming runs again after the cap so a
+// cut whose 128th rune is whitespace cannot leave a trailing space; the
+// returned label is therefore idempotent under senderLabel and passes the
+// self-consistency check in storedReceipt.validate.
 func senderLabel(raw string) string {
 	var b strings.Builder
 	for _, c := range raw {
@@ -110,8 +116,11 @@ func senderLabel(raw string) string {
 			break
 		}
 	}
-	name := []rune(strings.TrimSpace(b.String()))
-	return string(name[:min(len(name), 128)])
+	name := strings.TrimSpace(b.String())
+	if runes := []rune(name); len(runes) > 128 {
+		name = strings.TrimSpace(string(runes[:128]))
+	}
+	return name
 }
 
 func (m *Manager) receiptAuthorization(p ReceiveParams) receiptAuthorization {
@@ -476,6 +485,14 @@ func (m *Manager) Restore() ([]RestoredReceipt, error) {
 
 // LookupReadOnlyReceipt never authorizes access to another receipt or endpoint.
 // managed=true forbids a caller falling back to a subsequently paired session.
+//
+// The durable decision query is decoupled from the short pairing TTL: once the
+// receiver journal holds a verified receipt, the original sender may read the
+// pending/saved/rejected decision for the full receiptRetention (24h) window by
+// presenting the same HMAC capability. The pairing TTL (clamped to 900s in the
+// handshake package) only bounds the live session used for uploads and the
+// fallback session-token check in the HTTP handler. Revocation still clears the
+// proof and fences the session immediately.
 func (m *Manager) LookupReadOnlyReceipt(id, session, token string) (record model.TransferRecord, managed, permitted bool) {
 	m.mu.RLock()
 	r, ok := m.recovered[id]
@@ -486,7 +503,7 @@ func (m *Manager) LookupReadOnlyReceipt(id, session, token string) (record model
 	}
 	now := time.Now()
 	if revoked || r.Session != session || token == "" || r.Proof == "" ||
-		!now.Before(r.TokenUntil) || !now.Before(r.Received.Add(receiptRetention)) ||
+		!now.Before(r.Received.Add(receiptRetention)) ||
 		!hmac.Equal([]byte(r.Proof), []byte(r.proof(ReceiptVerifier(token)))) {
 		return record, true, false
 	}

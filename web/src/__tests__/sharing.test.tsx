@@ -2,7 +2,7 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { App } from '../App'
-import { GazeDropDaemonClient } from '../api/client'
+import { GazeDropDaemonClient, UploadAbortedError } from '../api/client'
 import type { GazeSession, IdentityCard, InboxItem, TransferRecord } from '../protocol/types'
 import { mergeTransfer, recordPhase } from '../transferState'
 import { pairingDescription, pairingText } from '../PairingCode'
@@ -153,6 +153,39 @@ describe('file sharing', () => {
     } finally { await page.close() }
   })
 
+  it('cancels an in-flight upload from the stop button and keeps the file ready to retry (T39)', async () => {
+    const page = await view()
+    try {
+      const beam = vi.mocked(page.client.beamFile)
+      beam.mockImplementation((_params, _progress, signal) => new Promise((_resolve, reject) => {
+        signal?.addEventListener('abort', () => reject(new UploadAbortedError()))
+      }))
+      await page.click('配对')
+      await page.click('配对码一致')
+      const input = page.node.querySelector<HTMLInputElement>('input[type=file]')!
+      Object.defineProperty(input, 'files', { value: [new File(['hello'], 'hello.txt')] })
+      await act(async () => { input.dispatchEvent(new Event('change', { bubbles: true })) })
+      await page.click('发送文件')
+
+      const stop = [...page.node.querySelectorAll('button')].find((el) => el.textContent === '取消发送')
+      expect(stop).toBeDefined()
+      await act(async () => { stop!.click() })
+      await vi.waitFor(() => expect(page.node.textContent).toContain('已取消本次发送'))
+
+      const sendAgain = [...page.node.querySelectorAll('button')].find((el) => el.textContent === '发送文件')
+      expect(sendAgain).toBeDefined()
+      expect((sendAgain as HTMLButtonElement).disabled).toBe(false)
+      expect(page.node.querySelector('.cancel-upload')).toBeNull()
+      expect(beam).toHaveBeenCalledTimes(1)
+
+      await page.click('发送文件')
+      expect(beam).toHaveBeenCalledTimes(2)
+      expect([...page.node.querySelectorAll('button')].some((el) => el.textContent === '取消发送')).toBe(true)
+    } finally {
+      await page.close()
+    }
+  })
+
   it('keeps an older immediate completed receipt distinct from a verified save, including across snapshots', () => {
     const final = { ...receipt, status: 'completed' }
     expect(recordPhase(final)).toBe('delivered')
@@ -201,19 +234,19 @@ describe('file sharing', () => {
       Object.defineProperty(input, 'files', { value: [file] })
       await act(async () => { input.dispatchEvent(new Event('change', { bubbles: true })) })
       await page.click('发送文件')
-      expect(page.client.beamFile).toHaveBeenCalledWith(expect.objectContaining({ file, peer_id: peer.peer_id, session_id: session.session_id, require_consent: true, transfer_id: expect.any(String) }), expect.any(Function))
+      expect(page.client.beamFile).toHaveBeenCalledWith(expect.objectContaining({ file, peer_id: peer.peer_id, session_id: session.session_id, require_consent: true, transfer_id: expect.any(String) }), expect.any(Function), expect.any(AbortSignal))
       expect(page.node.textContent).toContain('等待对方保存')
       expect(page.node.textContent).toContain('SHA-256 已核对')
       expect(page.node.querySelector('input[type=file]')).toBeNull()
-      await page.click('再发一个文件')
+      await page.click('发送其他文件')
       expect(page.node.querySelector('input[type=file]')).not.toBeNull()
     } finally { await page.close() }
   })
 
   it.each([
-    ['completed', true, '已送达，对方保存状态未知'],
+    ['completed', true, '保存结果待核对'],
     ['completed', false, '未获得校验回执'],
-    ['rejected', true, '已拒绝'],
+    ['rejected', true, '对方已拒绝'],
   ] as const)('represents an immediate %s receipt with checksum verification %s', async (status, checksum, expected) => {
     const page = await view()
     try {
@@ -224,8 +257,9 @@ describe('file sharing', () => {
       Object.defineProperty(input, 'files', { value: [new File(['hello'], receipt.filename)] })
       await act(async () => { input.dispatchEvent(new Event('change', { bubbles: true })) })
       await page.click('发送文件')
-      expect(page.client.beamFile).toHaveBeenCalledWith(expect.objectContaining({ require_consent: true }), expect.any(Function))
+      expect(page.client.beamFile).toHaveBeenCalledWith(expect.objectContaining({ require_consent: true }), expect.any(Function), expect.any(AbortSignal))
       expect(page.node.querySelector('.phase-name')?.textContent).toBe(expected)
+      expect(Boolean(page.node.querySelector('.delivery-fact'))).toBe(checksum)
       expect(page.node.textContent).not.toContain('对方已保存')
     } finally { await page.close() }
   })
@@ -266,8 +300,9 @@ describe('file sharing', () => {
       expect(page.node.textContent).toContain('等待对方保存')
       await act(async () => { await vi.advanceTimersByTimeAsync(1200) })
       expect(page.node.querySelector('.phase-name')?.textContent).toContain('对方已保存')
-      await page.click('再发一个文件')
-      expect(page.node.textContent).toContain('请重新核对设备')
+      await page.click('发送其他文件')
+      expect(page.node.querySelector('h1')?.textContent).toBe('附近的设备')
+      expect(page.node.querySelector('[role=alert]')).toBeNull()
       expect(page.node.querySelector('input[type=file]')).toBeNull()
       expect(page.client.beamFile).toHaveBeenCalledTimes(1)
     } finally {
@@ -318,6 +353,85 @@ describe('file sharing', () => {
       expect(page.client.approveInbox).not.toHaveBeenCalled()
       expect(page.node.textContent).not.toContain(receipt.filename)
     } finally { await page.close() }
+  })
+})
+
+describe('outgoing delivery receipts', () => {
+  it.each([
+    ['access_ended', '本次回执的查询权限已结束'],
+    ['pairing_expired', '配对已过期'],
+  ] as const)('stops local polling for %s and keeps a matching terminal receipt across snapshots and tabs', async (check, reason) => {
+    vi.useFakeTimers()
+    sessionStorage.setItem('gazedrop.currentTransfer', receipt.transfer_id)
+    const page = await view()
+    try {
+      const event = vi.mocked(page.client.connectWs).mock.calls[0][0].onEvent
+      const lookup = vi.spyOn(page.client, 'getTransfer').mockResolvedValueOnce({ ...receipt, receipt_check: 'unavailable' })
+        .mockResolvedValueOnce({ ...receipt, receipt_check: check })
+      await act(async () => event({ type: 'transfer.completed', payload: receipt }))
+      expect(page.node.querySelector('.delivery-fact')?.textContent).toContain('已送达')
+      expect(page.node.querySelector('.phase-name')?.textContent).toBe('等待对方保存')
+      expect(page.node.querySelector('.flow-track')).toBeNull()
+      await act(async () => { await vi.advanceTimersByTimeAsync(1200) })
+      expect(page.node.querySelector('.receipt-guidance')?.textContent).toContain('会自动查询')
+      await act(async () => { await vi.advanceTimersByTimeAsync(3000) })
+      expect(lookup).toHaveBeenCalledTimes(2)
+      expect(page.node.querySelector('.phase-name')?.textContent).toBe('保存结果待核对')
+      expect(page.node.querySelector('.receipt-guidance')?.textContent).toContain(reason)
+      await act(async () => event({ type: 'snapshot', payload: { peers: [], sessions: [], transfers: [receipt] } }))
+      await act(async () => event({ type: 'transfer.receipt', payload: { ...receipt, receipt_check: 'unavailable' } }))
+      await page.click('传输记录')
+      expect(page.node.querySelector('.activity .delivery-fact')?.textContent).toContain('已送达')
+      expect(page.node.querySelector('.activity .receipt-guidance')?.textContent).toContain(reason)
+      await act(async () => { await vi.advanceTimersByTimeAsync(21000) })
+      expect(lookup).toHaveBeenCalledTimes(2)
+      await page.click('发送')
+      await page.click('发送其他文件')
+      expect(page.node.querySelector('h1')?.textContent).toBe('附近的设备')
+      expect(page.node.querySelector('[role=alert]')).toBeNull()
+      expect(page.client.beamFile).not.toHaveBeenCalled()
+    } finally { await page.close(); vi.useRealTimers() }
+  })
+
+  it('automatically resumes a temporarily unavailable receipt and accepts only the original verified decision', async () => {
+    vi.useFakeTimers()
+    sessionStorage.setItem('gazedrop.currentTransfer', receipt.transfer_id)
+    const page = await view()
+    try {
+      const event = vi.mocked(page.client.connectWs).mock.calls[0][0].onEvent
+      const lookup = vi.spyOn(page.client, 'getTransfer').mockResolvedValueOnce({ ...receipt, receipt_check: 'unavailable' })
+        .mockResolvedValueOnce({ ...receipt, status: 'completed', bytes_sent: 6, total_bytes: 6, recipient_decision: 'saved' })
+        .mockResolvedValueOnce(receipt).mockResolvedValueOnce({ ...receipt, status: 'completed', recipient_decision: 'saved' })
+      await act(async () => event({ type: 'transfer.completed', payload: receipt }))
+      await act(async () => { await vi.advanceTimersByTimeAsync(1200) })
+      expect(page.node.querySelector('.phase-name')?.textContent).toBe('暂时无法查询保存结果')
+      await act(async () => { await vi.advanceTimersByTimeAsync(3000) })
+      expect(page.node.querySelector('.phase-name')?.textContent).toBe('暂时无法查询保存结果')
+      await act(async () => { await vi.advanceTimersByTimeAsync(3000) })
+      expect(page.node.querySelector('.phase-name')?.textContent).toBe('等待对方保存')
+      await act(async () => { await vi.advanceTimersByTimeAsync(3000) })
+      expect(page.node.querySelector('.phase-name')?.textContent).toBe('对方已保存')
+      expect(page.node.querySelector('.flow-track')).toBeNull()
+      await act(async () => { await vi.advanceTimersByTimeAsync(9000) })
+      expect(lookup).toHaveBeenCalledTimes(4)
+    } finally { await page.close(); vi.useRealTimers() }
+  })
+
+  it('does not poll or show delivery proof for an unverified record or a file without its original pairing identity', async () => {
+    vi.useFakeTimers()
+    sessionStorage.setItem('gazedrop.currentTransfer', receipt.transfer_id)
+    const page = await view()
+    try {
+      const event = vi.mocked(page.client.connectWs).mock.calls[0][0].onEvent
+      const lookup = vi.spyOn(page.client, 'getTransfer')
+      for (const changed of [{ sha256_verified: false }, { session_id: '' }, { peer_id: '' }]) {
+        await act(async () => event({ type: 'snapshot', payload: { peers: [], sessions: [], transfers: [{ ...receipt, ...changed }] } }))
+        expect(page.node.querySelector('.delivery-fact')).toBeNull()
+        expect(page.node.querySelector('.phase-name')?.textContent).toBe('未获得校验回执')
+        await act(async () => { await vi.advanceTimersByTimeAsync(6000) })
+      }
+      expect(lookup).not.toHaveBeenCalled()
+    } finally { await page.close(); vi.useRealTimers() }
   })
 })
 

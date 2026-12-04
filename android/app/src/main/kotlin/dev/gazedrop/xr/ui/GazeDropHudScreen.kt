@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -38,6 +39,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -49,7 +52,7 @@ import com.pico.spatial.ui.platform.ability.UpperLimbRenderMode
 import com.pico.spatial.ui.platform.containers.LocalSpatialNavigator
 import com.pico.spatial.ui.platform.containers.StageStyle
 import dev.gazedrop.xr.R
-import dev.gazedrop.xr.GAZEDROP_SOPHON_STAGE_ID
+import dev.gazedrop.xr.GAZEDROP_RELAY_STAGE_ID
 import dev.gazedrop.xr.model.AppLocale
 import dev.gazedrop.xr.model.DaemonConnectionState
 import dev.gazedrop.xr.model.DeliveryFailure
@@ -74,7 +77,7 @@ fun GazeDropHudScreen(controller: GazeDropController, modifier: Modifier = Modif
     val scope = rememberCoroutineScope()
     SharingWindow(controller, modifier, onOpenStage = {
         scope.launch {
-            runCatching { navigator.openStage(GAZEDROP_SOPHON_STAGE_ID, StageStyle.Mixed, Bundle(), UpperLimbRenderMode.Default) }
+            runCatching { navigator.openStage(GAZEDROP_RELAY_STAGE_ID, StageStyle.Mixed, Bundle(), UpperLimbRenderMode.Default) }
                 .onFailure { controller.showStageUnavailable() }
         }
     })
@@ -117,13 +120,20 @@ internal fun SharingWindow(
                     horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                     SharingTab.entries.forEach { item ->
                         val selected = item == tab
-                        val text = labels.getValue(item) + if (item == SharingTab.INBOX && count > 0) " ($count)" else ""
+                        val text = labels.getValue(item)
                         val tabSurface = if (selected) Modifier.glassSurface(CircleShape, lift = 2.dp) else Modifier.clip(CircleShape)
                         Box(Modifier.heightIn(min = 56.dp).then(tabSurface)
                             .selectable(selected = selected, role = Role.Tab, onClick = { tab = item }).padding(horizontal = 15.dp),
                             contentAlignment = Alignment.Center) {
-                            Text(text = text, color = if (selected) Colors.Ink else Colors.Secondary,
-                                fontSize = 16.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
+                            // T30: inbox count is a circular badge with its own
+                            // localized semantics instead of an inline "(n)" suffix.
+                            Row(verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(text = text, color = if (selected) Colors.Ink else Colors.Secondary,
+                                    fontSize = 16.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                if (item == SharingTab.INBOX) CountBadge(count, locale)
+                            }
                         }
                     }
                 }
@@ -139,7 +149,16 @@ internal fun SharingWindow(
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(22.dp)) {
-                    Text(text = "GazeDrop", color = Colors.Ink, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
+                    // T47: header now carries the locked inbox-slot mark beside
+                    // the wordmark; the group exposes one stable brand name.
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.clearAndSetSemantics { contentDescription = "GazeDrop" },
+                    ) {
+                        HeaderBrandMark(locale)
+                        Text(text = "GazeDrop", color = Colors.Ink, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
+                    }
                     if (wide) Navigation()
                     Spacer(Modifier.weight(1f))
                     Tools()
@@ -158,18 +177,18 @@ internal fun SharingWindow(
                     }
                 }
                 if (count > 0 && tab != SharingTab.INBOX) {
-                    FileAction(locale.text("查看 $count 个接收请求", "Review incoming requests ($count)"),
+                    FileAction(locale.text("查看 $count 个接收请求", "Review requests ($count)"),
                         { tab = SharingTab.INBOX })
                 }
                 if (count == 0 && tab != SharingTab.INBOX) {
                     if (state.incomingProgress.isNotEmpty()) {
-                        FileAction(locale.text("查看正在接收的文件", "View incoming transfer"), { tab = SharingTab.INBOX })
+                        FileAction(locale.text("查看正在接收的文件", "View incoming"), { tab = SharingTab.INBOX })
                     } else if (pairingToReview) {
-                        FileAction(locale.text("查看对方的配对码", "View incoming pairing code"), { tab = SharingTab.INBOX })
+                        FileAction(locale.text("查看对方的配对码", "View pairing code"), { tab = SharingTab.INBOX })
                     }
                 }
                 when (tab) {
-                    SharingTab.SEND -> SendPane(state, controller)
+                    SharingTab.SEND -> SendPane(state, controller) { tab = SharingTab.HISTORY }
                     SharingTab.INBOX -> InboxPane(state, controller)
                     SharingTab.HISTORY -> HistoryPane(state, controller::checkReceipt)
                 }
@@ -179,7 +198,7 @@ internal fun SharingWindow(
 }
 
 @Composable
-private fun SendPane(state: GazeDropUiState, controller: GazeDropController) {
+private fun SendPane(state: GazeDropUiState, controller: GazeDropController, viewHistory: () -> Unit) {
     val locale = state.locale
     val receiver = state.selectedPeer?.peer
     val session = state.activeSessionForSelected
@@ -190,12 +209,20 @@ private fun SendPane(state: GazeDropUiState, controller: GazeDropController) {
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
             Column(Modifier.widthIn(max = 704.dp).fillMaxWidth().padding(vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                TransferReceiptCard(progress, locale, selectedPreview = preview)
+                TransferReceiptCard(progress, locale, selectedPreview = preview, verified = verified,
+                    onCheckReceipt = { controller.checkReceipt(progress.attemptId) },
+                    onRetrySend = { controller.retryOutgoing(progress.attemptId) },
+                    // T38: UI half of the T37 cancel seam (B zone).
+                    onCancelUpload = { controller.cancelActiveTransfer() })
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (progress.canCheckReceipt || progress.isCheckingReceipt) ReceiptCheckAction(progress, locale, controller::checkReceipt)
-                    if (progress.canRetry && verified && progress.failure != DeliveryFailure.FILE_TOO_LARGE) {
-                        FileAction(locale.text("重试发送", "Retry sending"), { controller.retryOutgoing(progress.attemptId) })
-                    } else if (progress.isExcerpt && progress.phase == DeliveryPhase.FAILED) {
+                    if (progress.receiptEnd != null) {
+                        FileAction(locale.text("查看传输记录", "View transfers"), viewHistory, primary = true, icon = R.drawable.gd_clock)
+                        FileAction(locale.text("准备下一份", "New transfer"), controller::returnToFileDraft)
+                        return@FlowRow
+                    }
+                    // T20: 重试发送 / 查询回执 now live inside the receipt card;
+                    // the outer row keeps draft/recipient and next-file actions.
+                    if (progress.isExcerpt && progress.phase == DeliveryPhase.FAILED) {
                         FileAction(locale.text("返回摘录草稿", "Return to excerpt"), controller::returnToFileDraft)
                     } else if (progress.phase == DeliveryPhase.FAILED && state.pickedFile != null &&
                         progress.failure != DeliveryFailure.FILE_TOO_LARGE && progress.failure != DeliveryFailure.FILE_UNREADABLE) {
@@ -237,20 +264,42 @@ private fun SendPane(state: GazeDropUiState, controller: GazeDropController) {
         Column(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.weight(1f)) { SectionTitle(locale.text("附近设备", "Nearby devices")) }
-                IconControl(R.drawable.gd_refresh_cw, locale.text("刷新设备", "Refresh devices"), controller::refreshDiscoveryNow)
+                ScanningRefreshButton(scanning = state.nsdScanning,
+                    contentDescription = locale.text("刷新设备", "Refresh devices"),
+                    onRefresh = controller::refreshDiscoveryNow)
             }
-            if (state.peers.isEmpty()) {
-                EmptyPane(R.drawable.gd_radio, locale.text("尚未找到设备", "No devices nearby"),
-                    if (state.daemonState == DaemonConnectionState.CONNECTING)
+            when (peerListPresentation(state.peers.size, state.nsdScanning)) {
+                PeerListPresentation.EMPTY -> EmptyPane(R.drawable.gd_radio, locale.text("尚未找到设备", "No devices nearby"),
+                    if (state.daemonState == DaemonConnectionState.CONNECTING || state.nsdScanning)
                         locale.text("正在查找同一网络中的设备…", "Looking on your local network…")
                     else locale.text("在另一台设备上打开 GazeDrop。电脑端需运行 gazedropd。",
                         "Open GazeDrop on the other device. On a computer, start gazedropd."))
-            } else {
-                Column(Modifier.fillMaxWidth().heightIn(max = 230.dp).verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                PeerListPresentation.SKELETON -> Column(Modifier.fillMaxWidth().heightIn(max = 230.dp)
+                    .verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    repeat(3) { index -> key(index) { PeerSkeletonRow() } }
+                }
+                PeerListPresentation.CONTENT -> Column(Modifier.fillMaxWidth().heightIn(max = 230.dp)
+                    .verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     state.peers.forEach { peer ->
-                        PeerRow(peer, locale, selected = peer.peer.peerId == state.selectedPeerId,
-                            onSelect = { controller.selectPeer(peer.peer.peerId) })
+                        val menuActions = peerRowActions(peer, state.confirmedSessionId)
+                        PeerRow(
+                            peer, locale,
+                            selected = peer.peer.peerId == state.selectedPeerId,
+                            menuActions = menuActions,
+                            onMenuAction = { action ->
+                                when (action) {
+                                    PeerRowAction.FORGET_CONNECTION -> {
+                                        controller.selectPeer(peer.peer.peerId)
+                                        controller.forgetLocalTunnel()
+                                    }
+                                    PeerRowAction.REMEMBER_CONNECTION -> {
+                                        controller.selectPeer(peer.peer.peerId)
+                                        controller.rememberLocalTunnel()
+                                    }
+                                }
+                            },
+                            onSelect = { controller.selectPeer(peer.peer.peerId) },
+                        )
                     }
                 }
             }
@@ -265,20 +314,20 @@ private fun SendPane(state: GazeDropUiState, controller: GazeDropController) {
                         DetailText(locale.text("已核对接收设备", "Recipient verified"), Colors.Accent)
                     }
                     if (receiver?.source == "local_invitation") {
-                        FileAction(locale.text("记住本机连接", "Remember this connection"), controller::rememberLocalTunnel)
+                        FileAction(locale.text("记住本机连接", "Remember connection"), controller::rememberLocalTunnel)
                     }
                 } else {
                     PairingCode(session.sigil, session.sigilSymbols, session.sigilNames, locale)
                     DetailText(locale.text("请与对方核对这组符号。", "Check these symbols on the other device."))
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        FileAction(locale.text("取消", "Cancel"), controller::releaseLockForSelected)
-                        FileAction(locale.text("配对码一致", "Codes match"), { controller.confirmPairing(session.sessionId) }, primary = true)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(GazeDropTokens.ActionSpacing)) {
+                        FileAction(locale.text("取消", "Cancel"), controller::releaseLockForSelected,
+                            modifier = Modifier.weight(1f))
+                        FileAction(locale.text("配对码一致", "Codes match"), { controller.confirmPairing(session.sessionId) },
+                            primary = true, modifier = Modifier.weight(1f))
                     }
                 }
             }
-            if (receiver != null && receiver.peerId == state.savedTunnelPeerId) {
-                FileAction(locale.text("忘记本机连接", "Forget connection"), controller::forgetLocalTunnel)
-            }
+            // T15: "Forget connection" now lives in the saved-tunnel row's overflow menu.
         }
     }
     BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -297,14 +346,6 @@ private fun SendPane(state: GazeDropUiState, controller: GazeDropController) {
 }
 
 @Composable
-private fun IconControl(id: Int, label: String, onClick: () -> Unit) {
-    Box(Modifier.width(56.dp).height(56.dp).clip(CircleShape)
-        .clickable(role = Role.Button, onClick = onClick), contentAlignment = Alignment.Center) {
-        Glyph(id, 22.dp, Colors.Secondary, label)
-    }
-}
-
-@Composable
 private fun EmptyPane(icon: Int, title: String, hint: String) {
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Colors.Inset).padding(18.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -319,7 +360,14 @@ private fun EmptyPane(icon: Int, title: String, hint: String) {
 }
 
 @Composable
-private fun PeerRow(peer: RadarPeerPlacement, locale: AppLocale, selected: Boolean, onSelect: () -> Unit) {
+private fun PeerRow(
+    peer: RadarPeerPlacement,
+    locale: AppLocale,
+    selected: Boolean,
+    menuActions: Set<PeerRowAction>,
+    onMenuAction: (PeerRowAction) -> Unit,
+    onSelect: () -> Unit,
+) {
     val shape = RoundedCornerShape(14.dp)
     val kind = when (peer.peer.kindEnum) {
         DeviceKind.PICO_SPACE_PRO -> "PICO"
@@ -328,25 +376,68 @@ private fun PeerRow(peer: RadarPeerPlacement, locale: AppLocale, selected: Boole
         DeviceKind.WINDOWS -> "Windows"
         DeviceKind.UNKNOWN -> locale.text("设备", "Device")
     }
-    Row(Modifier.fillMaxWidth().heightIn(min = 68.dp)
-        .glassSurface(shape, if (selected) Colors.SelectedGlass else Colors.Glass, lift = if (selected) 2.dp else 0.dp)
-        .selectable(selected = selected, role = Role.RadioButton, onClick = onSelect).padding(horizontal = 18.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-        Box(Modifier.width(44.dp).height(44.dp).glassSurface(RoundedCornerShape(12.dp)),
-            contentAlignment = Alignment.Center) {
-            Glyph(if (peer.peer.kindEnum == DeviceKind.PICO_SPACE_PRO) R.drawable.gd_radio else R.drawable.gd_monitor,
-                24.dp, Colors.Secondary)
+    var menuOpen by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth()
+        .glassSurface(shape, if (selected) Colors.SelectedGlass else Colors.Glass, lift = if (selected) 2.dp else 0.dp)) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 68.dp)
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onSelect)
+            .padding(horizontal = 18.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            Box(Modifier.width(44.dp).height(44.dp).glassSurface(RoundedCornerShape(12.dp)),
+                contentAlignment = Alignment.Center) {
+                Glyph(if (peer.peer.kindEnum == DeviceKind.PICO_SPACE_PRO) R.drawable.gd_radio else R.drawable.gd_monitor,
+                    24.dp, Colors.Secondary)
+            }
+            Column(Modifier.weight(1f)) {
+                Text(text = peer.peer.displayName, color = Colors.Ink, fontSize = 19.sp, fontWeight = FontWeight.Medium,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                DetailText(if (peer.peer.source == "local_invitation" && peer.session == null)
+                    locale.text("本地隧道邀请 · 待配对", "Local tunnel invitation · Not paired") else kind)
+            }
+            Box(Modifier.width(20.dp).height(20.dp).clip(CircleShape).border(2.dp, if (selected) Colors.Accent else Colors.Secondary, CircleShape),
+                contentAlignment = Alignment.Center) {
+                if (selected) Box(Modifier.width(10.dp).height(10.dp).clip(CircleShape).background(Colors.Accent))
+            }
+            if (menuActions.isNotEmpty()) {
+                // T15: row-level overflow menu keeps Forget/Remember off the floating action area.
+                Box(Modifier.size(GazeDropTokens.MinHitTarget).clip(CircleShape)
+                    .clickable(role = Role.Button) { menuOpen = !menuOpen },
+                    contentAlignment = Alignment.Center) {
+                    Glyph(R.drawable.gd_more_horizontal, 20.dp, Colors.Secondary,
+                        locale.text("设备操作菜单", "Device actions"))
+                }
+            }
         }
-        Column(Modifier.weight(1f)) {
-            Text(text = peer.peer.displayName, color = Colors.Ink, fontSize = 19.sp, fontWeight = FontWeight.Medium,
-                maxLines = 2, overflow = TextOverflow.Ellipsis)
-            DetailText(if (peer.peer.source == "local_invitation" && peer.session == null)
-                locale.text("本地隧道邀请 · 待配对", "Local tunnel invitation · Not paired") else kind)
+        if (menuOpen) {
+            Column(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, bottom = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                menuActions.forEach { action ->
+                    PeerRowMenuItem(action, locale) {
+                        menuOpen = false
+                        onMenuAction(action)
+                    }
+                }
+            }
         }
-        Box(Modifier.width(20.dp).height(20.dp).clip(CircleShape).border(2.dp, if (selected) Colors.Accent else Colors.Secondary, CircleShape),
-            contentAlignment = Alignment.Center) {
-            if (selected) Box(Modifier.width(10.dp).height(10.dp).clip(CircleShape).background(Colors.Accent))
-        }
+    }
+}
+
+@Composable
+private fun PeerRowMenuItem(action: PeerRowAction, locale: AppLocale, onClick: () -> Unit) {
+    val (label, icon) = when (action) {
+        PeerRowAction.FORGET_CONNECTION ->
+            locale.text("忘记本机连接", "Forget connection") to R.drawable.gd_x
+        PeerRowAction.REMEMBER_CONNECTION ->
+            locale.text("记住本机连接", "Remember connection") to R.drawable.gd_check_circle
+    }
+    Row(Modifier.fillMaxWidth().heightIn(min = GazeDropTokens.MinHitTarget)
+        .clip(RoundedCornerShape(12.dp)).background(Colors.Inset)
+        .clickable(role = Role.Button, onClick = onClick)
+        .padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Glyph(icon, 18.dp, Colors.Ink)
+        Text(label, color = Colors.Ink, fontSize = 16.sp, fontWeight = FontWeight.Medium,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -402,7 +493,8 @@ private fun InboxPane(state: GazeDropUiState, controller: GazeDropController) {
 
 @Composable
 private fun ReceiptCheckAction(progress: OutgoingDelivery, locale: AppLocale, checkReceipt: (String) -> Unit) {
-    FileAction(locale.text("查询回执", "Check receipt"), { checkReceipt(progress.attemptId) },
+    val label = if (progress.isCheckingReceipt) locale.text("正在查询…", "Checking…") else locale.text("查询回执", "Check receipt")
+    FileAction(label, { checkReceipt(progress.attemptId) },
         enabled = !progress.isCheckingReceipt, icon = R.drawable.gd_refresh_cw)
 }
 
@@ -424,13 +516,8 @@ private fun HistoryPane(state: GazeDropUiState, checkReceipt: (String) -> Unit) 
         val sent = outgoing.map { delivery ->
             val size = delivery.totalBytes?.let { " · ${formatByteSize(it)}" }.orEmpty()
             val peer = delivery.peerName.ifBlank { locale.text("接收设备", "Receiving device") }
-            val status = when (delivery.phase) {
-                DeliveryPhase.DELIVERED -> locale.text("已送达，保存结果待核实", "Delivered · save status unknown")
-                DeliveryPhase.AWAITING_DECISION -> locale.text("已送达，等待对方保存", "Delivered · awaiting recipient")
-                else -> delivery.statusTitle(locale)
-            }
             HistoryEntry(time(delivery.startedAt), delivery.filename, delivery.mimeType,
-                locale.text("发给 $peer", "To $peer") + size, status, delivery)
+                locale.text("发给 $peer", "To $peer") + size, delivery.statusTitle(locale), delivery)
         }
         val received = state.transfers.filter { it.direction != "send" }.map { item ->
             val peer = item.peerName.ifBlank { locale.text("附近设备", "Nearby device") }
@@ -450,9 +537,11 @@ private fun HistoryPane(state: GazeDropUiState, checkReceipt: (String) -> Unit) 
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
                 DetailText(item.detail)
                 DetailText(item.status, Colors.Ink)
-            }
-            if (item.delivery != null && (item.delivery.canCheckReceipt || item.delivery.isCheckingReceipt)) {
-                ReceiptCheckAction(item.delivery, locale, checkReceipt)
+                item.delivery?.let { delivery ->
+                    delivery.decisionNote(locale)?.let { DetailText(it) }
+                    if (delivery.canCheckReceipt || delivery.isCheckingReceipt)
+                        ReceiptCheckAction(delivery, locale, checkReceipt)
+                }
             }
         }
     }

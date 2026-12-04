@@ -34,17 +34,25 @@ type FileDecisionHooks struct {
 // DispatchFunc optionally executes a local agent handoff after explicit receiver consent.
 type DispatchFunc func(ctx context.Context, agent, capsulePath, handoffPath string, cap model.ContextCapsule) (string, error)
 
+// BundleDispatchFunc executes a Bundle v2 seeded dispatch after explicit consent.
+// bundleDir is the approved Bundle directory; handoffPath and seedPromptPath are
+// rendered inside it. Implementations must honor the same staged/exec boundary
+// as the v1 dispatch path.
+type BundleDispatchFunc func(ctx context.Context, agent, bundleDir, handoffPath, seedPromptPath string) (string, error)
+
 // InboxOptions configures the Consent-Gated Inbox Manager.
 type InboxOptions struct {
-	LocalPeerID   string
-	InboxDir      string
-	DispatchExec  bool
-	Hub           *events.Hub
-	Notifier      *notify.Notifier
-	HTTPClient    *http.Client
-	FileHooks     FileDecisionHooks
-	DispatchFn    DispatchFunc
-	PairingActive func(string) bool
+	LocalPeerID      string
+	InboxDir         string
+	BundleDir        string
+	DispatchExec     bool
+	Hub              *events.Hub
+	Notifier         *notify.Notifier
+	HTTPClient       *http.Client
+	FileHooks        FileDecisionHooks
+	DispatchFn       DispatchFunc
+	BundleDispatchFn BundleDispatchFunc
+	PairingActive    func(string) bool
 }
 
 // ApproveOptions specifies the explicit receiver decision on a pending inbox item.
@@ -53,7 +61,7 @@ type ApproveOptions struct {
 	TargetAgent string // claude-code | codex | antigravity | persona | buffin | auto
 }
 
-// InboxManager enforces the Trisolaran Consent Gate:
+// InboxManager enforces the Agent Capsule Consent Gate:
 // received capsules are held in memory as pending_approval and are NEVER written
 // to ~/.gazedrop/inbox/ or dispatched to any local Agent until explicitly approved.
 type InboxManager struct {
@@ -70,6 +78,9 @@ func NewInboxManager(opts InboxOptions) *InboxManager {
 	home, _ := os.UserHomeDir()
 	if strings.TrimSpace(opts.InboxDir) == "" {
 		opts.InboxDir = filepath.Join(home, ".gazedrop", "inbox")
+	}
+	if strings.TrimSpace(opts.BundleDir) == "" {
+		opts.BundleDir = filepath.Join(home, ".gazedrop", "bundles")
 	}
 	client := opts.HTTPClient
 	if client == nil {
@@ -127,15 +138,7 @@ func (m *InboxManager) ReceiveCapsule(cap model.ContextCapsule, sessionID, sigil
 
 	m.publish("inbox.pending_approval", item)
 	if m.opts.Notifier != nil {
-		senderName := cap.Sender.DisplayName
-		if senderName == "" {
-			senderName = "LAN Peer"
-		}
-		m.opts.Notifier.Notify(
-			"GazeDrop XR — Consent Required",
-			fmt.Sprintf("Context Capsule from %s %s", senderName, sigil),
-			fmt.Sprintf("%s (%s): %s", cap.RepoName, cap.Branch, cap.PromptIntent),
-		)
+		m.opts.Notifier.NotifyCapsulePending(cap.Sender.DisplayName, sigil, cap.RepoName, cap.Branch, cap.PromptIntent)
 	}
 	return item
 }
@@ -146,11 +149,7 @@ func (m *InboxManager) AddPendingFile(rec model.TransferRecord, sigil string, si
 	m.storeItem(item)
 	m.publish("inbox.pending_approval", item)
 	if m.opts.Notifier != nil {
-		m.opts.Notifier.Notify(
-			"GazeDrop XR — File Consent Required",
-			fmt.Sprintf("From %s %s", rec.PeerName, sigil),
-			fmt.Sprintf("Approve saving %s?", rec.Filename),
-		)
+		m.opts.Notifier.NotifyFilePending(rec.PeerName, sigil, rec.Filename, rec.TotalBytes)
 	}
 	return item
 }
@@ -221,6 +220,19 @@ func (m *InboxManager) Approve(ctx context.Context, itemID string, opts ApproveO
 			m.publish("inbox.approved", item)
 		}
 		return item, err
+	}
+	if ptr.Kind == model.BundleKind || ptr.Bundle != nil {
+		if ptr.Status != "pending_approval" {
+			item := *ptr
+			m.mu.Unlock()
+			if item.Status == "saved" && action == "save" {
+				return item, nil
+			}
+			return item, fmt.Errorf("inbox item already decided (status=%s)", item.Status)
+		}
+		item := *ptr
+		m.mu.Unlock()
+		return m.approveBundle(ctx, item, opts)
 	}
 	if ptr.RejectOnly {
 		m.mu.Unlock()
@@ -339,6 +351,11 @@ func (m *InboxManager) Reject(itemID, reason string) (model.InboxItem, error) {
 			m.publish("inbox.rejected", item)
 		}
 		return item, err
+	}
+	if ptr.Kind == model.BundleKind || ptr.Bundle != nil {
+		item := *ptr
+		m.mu.Unlock()
+		return m.rejectBundle(item, reason)
 	}
 	if ptr.Status != "pending_approval" {
 		item := *ptr

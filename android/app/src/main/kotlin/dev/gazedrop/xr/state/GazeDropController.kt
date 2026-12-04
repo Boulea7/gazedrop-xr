@@ -4,6 +4,9 @@ import android.content.Context
 import android.net.Uri
 import android.os.Build
 import dev.gazedrop.xr.crypto.FileSizeLimitExceeded
+import dev.gazedrop.xr.crypto.SharedPreferencesTrustPersistence
+import dev.gazedrop.xr.crypto.TrustStore
+import dev.gazedrop.xr.crypto.TrustedPeer
 import dev.gazedrop.xr.crypto.X25519CyberSigil
 import dev.gazedrop.xr.model.AppLocale
 import dev.gazedrop.xr.model.DaemonConnectionState
@@ -19,6 +22,7 @@ import dev.gazedrop.xr.model.GazeSession
 import dev.gazedrop.xr.model.IdentityCard
 import dev.gazedrop.xr.model.InboxItem
 import dev.gazedrop.xr.model.OutgoingDelivery
+import dev.gazedrop.xr.model.ReceiptEnd
 import dev.gazedrop.xr.model.RadarPeerPlacement
 import dev.gazedrop.xr.model.TransferRecord
 import dev.gazedrop.xr.model.excerptRecipient
@@ -62,6 +66,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Call
 
 object RadarLayoutEngine {
     fun buildPlacements(
@@ -140,6 +145,11 @@ object RadarLayoutEngine {
 class GazeDropController private constructor(context: Context) {
     private val appContext = context.applicationContext
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    // T14: persistent pinning trust store; T15's device list collects trustedPeers to render
+    // offline remembered rows and its forget menu calls forgetTrustedPeer/forgetLocalTunnel.
+    private val trustStore = TrustStore(SharedPreferencesTrustPersistence(prefs))
+    private val _trustedPeers = MutableStateFlow(trustStore.peers())
+    val trustedPeers: StateFlow<List<TrustedPeer>> = _trustedPeers.asStateFlow()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val api = GazeDropApiClient()
     private val media = LocalMediaProvider(appContext)
@@ -159,6 +169,9 @@ class GazeDropController private constructor(context: Context) {
     private var discoveryJob: Job? = null
     private var pairingJob: Job? = null
     private var fileSelectionJob: Job? = null
+    // T37/M3: the in-flight outgoing upload (file or reviewed excerpt) and its live HTTP call.
+    private var transferJob: Job? = null
+    private var activeUploadCall: Call? = null
     private val receiptWakeups = mutableMapOf<String, Channel<Unit>>()
     private val receiptSlots = Semaphore(3)
     private var selecting = false
@@ -302,12 +315,28 @@ class GazeDropController private constructor(context: Context) {
         if (peer.source != "local_invitation" || session.sessionId != cur.confirmedSessionId ||
             session.peerId != peer.peerId || !session.isCurrent()) return
         // Save only the loopback destination. The next launch performs a new verified handshake.
-        savedTunnel = peer.copy(source = "saved_tunnel", displayName = session.peerName)
+        val saved = peer.copy(source = "saved_tunnel", displayName = session.peerName)
+        savedTunnel = saved
         invitedPeer = null
         prefs.edit().putString("tunnel_peer_id", peer.peerId).putInt("tunnel_port", peer.port)
             .putString("tunnel_name", session.peerName).apply()
+        // T14: pin the remembered peer so it survives restart and T15 can render an offline row.
+        trustStore.pinIdentity(saved.peerId, saved.displayName, saved.deviceKind)
+        _trustedPeers.value = trustStore.peers()
         _state.update { it.copy(savedTunnelPeerId = peer.peerId) }
         updatePeers()
+    }
+
+    /** T14/T15 seam: pin any selected peer after the four-symbol confirmation (TOFU). */
+    fun rememberTrustedPeer(peer: IdentityCard): TrustedPeer {
+        val pinned = trustStore.pinIdentity(peer.peerId, peer.displayName, peer.deviceKind)
+        _trustedPeers.value = trustStore.peers()
+        return pinned
+    }
+
+    /** T14/T15 seam: forget a pinned peer (device menu "Forget this connection"). */
+    fun forgetTrustedPeer(peerId: String) {
+        if (trustStore.revoke(peerId)) _trustedPeers.value = trustStore.peers()
     }
 
     fun forgetLocalTunnel() {
@@ -317,6 +346,8 @@ class GazeDropController private constructor(context: Context) {
         savedTunnel = null
         if (invitedPeer?.peerId == peer.peerId) invitedPeer = null
         prefs.edit().remove("tunnel_peer_id").remove("tunnel_port").remove("tunnel_name").apply()
+        trustStore.revoke(peer.peerId)
+        _trustedPeers.value = trustStore.peers()
         _state.update { it.copy(savedTunnelPeerId = null) }
         updatePeers()
     }
@@ -349,6 +380,7 @@ class GazeDropController private constructor(context: Context) {
         if (uri == null) reportInvalidShare() else loadSelectedFile(uri, systemShare = true)
     }
 
+    /** T22: an unusable system share (non-file/unsupported/oversized) only prompts; the ready draft stays. */
     fun reportInvalidShare() = errorMessage("请分享一份可读取的文件，或最多 4 KB 的纯文本。",
         "Share one readable file or up to 4 KB of plain text.")
 
@@ -360,12 +392,14 @@ class GazeDropController private constructor(context: Context) {
                 runCatching { media.describePickedUri(uri)?.takeIf { media.openUriStream(uri)?.use { true } == true } }.getOrNull()
             }
             if (picked == null) {
+                // T22: an unreadable share/pick only shows the notice; the existing draft,
+                // selected peer and confirmed pairing are preserved (see SystemShareEntryPolicy).
                 errorMessage("无法读取所选文件，请重新选择。", "Could not read this file. Choose another file.")
             } else {
                 if (systemShare) pairingJob?.cancel()
-                _state.update {
-                    val ready = if (systemShare) it.beginSystemShare() else it.clearOutgoingFocus()
-                    ready.copy(pickedFile = picked, composingExcerpt = false, bannerMessage = null, bannerIsError = false)
+                _state.update { current ->
+                    if (systemShare) SystemShareEntryPolicy.acceptedSystemFile(current, picked)
+                    else SystemShareEntryPolicy.acceptedPickedFile(current, picked)
                 }
             }
         }
@@ -428,7 +462,7 @@ class GazeDropController private constructor(context: Context) {
             isExcerpt = true, phase = DeliveryPhase.TRANSFERRING)
         val capsule = ContextCapsule(id = id, summary = preview.text)
         _state.update { it.startOutgoing(outgoing) }
-        scope.launch {
+        val job = scope.launch {
             try {
                 val item = api.sendCapsuleDirect(session.targetUrl, session, capsule).getOrThrow()
                 val sent = outgoing.afterExcerptUpload(item, id)
@@ -438,16 +472,22 @@ class GazeDropController private constructor(context: Context) {
                 }
                 if (sent.awaitsDecision) observeDecision(id, session, item.id, capsuleId = id)
             } catch (e: CancellationException) {
+                _state.update { it.updateOutgoing(id) { current -> current.cancelledByUser() } }
                 throw e
             } catch (e: Exception) {
+                val cancelled = !currentCoroutineContext().isActive
                 val failure = when {
+                    cancelled -> DeliveryFailure.CANCELLED
                     e is ExcerptUnsupportedException -> DeliveryFailure.EXCERPT_UNSUPPORTED
                     !session.isCurrent() -> DeliveryFailure.PAIRING_EXPIRED
                     else -> DeliveryFailure.DELIVERY_UNCONFIRMED
                 }
-                _state.update { it.updateOutgoing(id) { current -> current.copy(phase = DeliveryPhase.FAILED, failure = failure) } }
+                _state.update { it.updateOutgoing(id) { current ->
+                    current.copy(phase = DeliveryPhase.FAILED, failure = failure)
+                }.withRetryAvailability() }
             }
         }
+        registerTransferJob(job)
     }
 
     fun beamActivePayload() {
@@ -470,7 +510,7 @@ class GazeDropController private constructor(context: Context) {
             sessionId = session.sessionId, startedAt = Instant.now().toString(),
         )
         _state.update { it.startOutgoing(delivery) }
-        scope.launch {
+        val job = scope.launch {
             try {
                 val (sha, size) = withContext(Dispatchers.IO) {
                     if (file.sizeBytes > FileTransferWire.maxFileBytes) throw FileSizeLimitExceeded()
@@ -501,14 +541,18 @@ class GazeDropController private constructor(context: Context) {
                                 bytesSent = bytes, totalBytes = total, speedBytesPerSecond = speed.takeIf { !flushed && it > 0 })
                         } }
                     },
+                    onCallReady = { call -> activeUploadCall = call },
                 ).getOrThrow()
                 _state.update { it.updateOutgoing(attemptId) { current -> current.afterUpload(receipt) }.copy(pickedFile = null) }
                 if (receipt.status == "pending_approval") observeDecision(attemptId, session, receipt.transferId)
             } catch (e: CancellationException) {
+                _state.update { it.updateOutgoing(attemptId) { current -> current.cancelledByUser() }.withRetryAvailability() }
                 throw e
             } catch (e: Exception) {
+                val cancelled = !currentCoroutineContext().isActive
                 _state.update { it.updateOutgoing(attemptId) { current ->
                     val failure = when {
+                        cancelled -> DeliveryFailure.CANCELLED
                         e is FileSizeLimitExceeded -> DeliveryFailure.FILE_TOO_LARGE
                         e is ReceiptAccessEnded -> DeliveryFailure.PAIRING_EXPIRED
                         current.phase == DeliveryPhase.PREPARING -> DeliveryFailure.FILE_UNREADABLE
@@ -518,6 +562,7 @@ class GazeDropController private constructor(context: Context) {
                 }.withRetryAvailability() }
             }
         }
+        registerTransferJob(job)
     }
 
     fun returnToFileDraft() {
@@ -533,12 +578,24 @@ class GazeDropController private constructor(context: Context) {
         else _state.update { it.withRetryAvailability() }
     }
 
-    private fun GazeDropUiState.withRetryAvailability(): GazeDropUiState {
-        val delivery = currentOutgoing?.takeIf { !it.isExcerpt && it.phase == DeliveryPhase.FAILED } ?: return this
-        val session = activeSessionForSelected
-        val retry = pickedFile != null && session != null && selectedPeerId == delivery.peerId &&
-            session.peerId == delivery.peerId && confirmedSessionId == session.sessionId && session.isCurrent()
-        return if (retry == delivery.canRetry) this else updateOutgoing(delivery.attemptId) { it.copy(canRetry = retry) }
+    /**
+     * T37/M3: stop the active outgoing upload. The OkHttp call is cancelled first so the socket
+     * and the streaming body abort immediately (blocking IO is not cooperative with coroutine
+     * cancellation); the upload job is then cancelled and the delivery is parked in a retryable
+     * CANCELLED state. The HUD stop action (T38/A) calls this.
+     */
+    fun cancelActiveTransfer() {
+        activeUploadCall?.cancel()
+        val job = transferJob ?: return
+        if (job.isActive) job.cancel(CancellationException("user cancelled transfer"))
+    }
+
+    private fun registerTransferJob(job: Job) {
+        transferJob = job
+        job.invokeOnCompletion {
+            if (transferJob === job) transferJob = null
+            activeUploadCall = null
+        }
     }
 
     fun checkReceipt(attemptId: String) {
@@ -561,7 +618,9 @@ class GazeDropController private constructor(context: Context) {
                     if (!session.isCurrent()) break
                     val result = receiptSlots.withPermit {
                         if (!session.isCurrent()) return@withPermit null
-                        _state.update { it.updateOutgoing(attemptId) { item -> item.copy(isCheckingReceipt = true) } }
+                        _state.update { it.updateOutgoing(attemptId) { item ->
+                            if (item.canCheckReceipt) item.copy(isCheckingReceipt = true) else item
+                        } }
                         if (capsuleId == null) {
                             api.fetchTransferReceipt(session.targetUrl, session, transferId).map { receipt ->
                                 { current: OutgoingDelivery -> current.afterReceipt(receipt) }
@@ -572,15 +631,15 @@ class GazeDropController private constructor(context: Context) {
                             }
                         }
                     } ?: break
-                    if (!session.isCurrent() || result.exceptionOrNull() is ReceiptAccessEnded) break
                     _state.update { it.updateOutgoing(attemptId) { item ->
-                        result.getOrNull()?.invoke(item) ?: item.copy(phase = DeliveryPhase.RECEIPT_UNAVAILABLE, isCheckingReceipt = false)
+                        item.finishReceiptCheck(session.isCurrent(), result.exceptionOrNull() is ReceiptAccessEnded, result.getOrNull())
                     } }
                     if (state.value.outgoingDeliveries.none { it.attemptId == attemptId && it.awaitsDecision }) return@launch
                     interval = (interval * 2).coerceAtMost(20_000L)
                 }
+                // The loop also ends when the original pairing expires before a request starts.
+                _state.update { it.updateOutgoing(attemptId) { item -> item.stopChecking(ReceiptEnd.PAIRING_EXPIRED) } }
             } finally {
-                _state.update { it.updateOutgoing(attemptId) { item -> item.stopChecking() } }
                 receiptWakeups.remove(attemptId)
                 wakeup.close()
             }

@@ -5,7 +5,7 @@ import dev.gazedrop.xr.model.ContextCapsule
 import dev.gazedrop.xr.model.GazeSession
 import dev.gazedrop.xr.model.IdentityCard
 import dev.gazedrop.xr.model.InboxItem
-import dev.gazedrop.xr.model.KiroshiScanResult
+import dev.gazedrop.xr.model.OptiScanResult
 import dev.gazedrop.xr.model.TransferRecord
 import java.io.IOException
 import java.io.InputStream
@@ -14,13 +14,16 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import okhttp3.Call
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
@@ -287,6 +290,7 @@ class GazeDropApiClient(
         requireConsent: Boolean,
         openInputStream: () -> InputStream,
         onProgress: (bytesSent: Long, totalBytes: Long, speedBytesPerSecond: Double) -> Unit,
+        onCallReady: (Call) -> Unit = {},
     ): Result<TransferRecord> = withContext(Dispatchers.IO) {
         runCatching {
             val url = "${targetBaseUrl.trimEnd('/')}/api/v1/transfers/upload"
@@ -342,7 +346,12 @@ class GazeDropApiClient(
             reqBuilder.header("Authorization", "Bearer ${session.sessionToken}")
                 .header("X-GazeDrop-Require-Consent", "true")
 
-            http.newCall(reqBuilder.build()).execute().use { resp ->
+            // T37/M3: expose the live OkHttp call so the controller can cancel it immediately
+            // (closing the socket) when the user stops the transfer; coroutine cancellation alone
+            // cannot interrupt the blocking execute()/streaming write.
+            val call = http.newCall(reqBuilder.build())
+            onCallReady(call)
+            call.execute().use { resp ->
                 if (!resp.isSuccessful) throw IOException("Upload failed (HTTP ${resp.code})")
                 FileTransferWire.verifiedReceipt(resp.receiptObject(), sha256, totalBytes, session.sessionId)
             }
@@ -363,11 +372,46 @@ class GazeDropApiClient(
                 .header("X-GazeDrop-Session", session.sessionId)
                 .header("Authorization", "Bearer ${session.sessionToken}").build()
             http.newCall(request).execute().use { response ->
-                if (response.code == 401 || response.code == 403 || response.code == 410) throw ReceiptAccessEnded()
-                if (!response.isSuccessful) throw IOException("Receipt unavailable (HTTP ${response.code})")
+                if (!response.isSuccessful) {
+                    if (response.closesFileReceipt() && receiptPeerMatches(baseUrl, session.peerId)) throw ReceiptAccessEnded()
+                    throw IOException("Receipt unavailable (HTTP ${response.code})")
+                }
                 FileTransferWire.decisionReceipt(response.receiptObject(), transferId, session.sessionId)
             }
         }
+    }
+
+    // A temporary gateway may also answer 401 or 403. Only an explicit peer denial ends polling.
+    private fun Response.closesFileReceipt(): Boolean {
+        if (code != 401 && code != 403 && code != 410) return false
+        val fields = smallJson(1024) ?: return false
+        val status = fields["status"]
+        if (status != null && (status !is JsonPrimitive || status.isString || status.intOrNull != code)) return false
+        val reason = fields["error"] as? JsonPrimitive ?: return false
+        return reason.isString && reason.content in setOf("invalid or expired Gaze-Lock session token", "invalid_session_token", "receipt_access_ended")
+    }
+
+    // The same LAN address can later belong to a different device. Its rejection says nothing about the original receipt.
+    private fun receiptPeerMatches(baseUrl: String, peerId: String): Boolean {
+        val url = baseUrl.toHttpUrl().newBuilder().addPathSegments("api/v1/self").build()
+        val call = http.newCall(Request.Builder().url(url).get().build())
+        call.timeout().timeout(3, TimeUnit.SECONDS)
+        return call.execute().use { response ->
+            if (response.code != 200) return@use false
+            val id = response.smallJson(16 * 1024)?.get("peer_id") as? JsonPrimitive
+            id?.isString == true && id.content == peerId
+        }
+    }
+
+    private fun Response.smallJson(limit: Int): JsonObject? {
+        val content = body ?: return null
+        val type = content.contentType()
+        if (type?.type != "application" || type.subtype != "json") return null
+        val source = content.source()
+        if (source.request(limit.toLong() + 1)) return null
+        return try {
+            Json.parseToJsonElement(source.readUtf8()) as? JsonObject
+        } catch (_: IllegalArgumentException) { null }
     }
 
     private fun Response.receiptObject(): JsonObject {
@@ -513,7 +557,10 @@ class GazeDropApiClient(
     suspend fun rejectInboxItem(
         companionUrl: String,
         itemId: String,
-        reason: String = "Rejected on Space Pro HUD",
+        // C-T42: no hardcoded English reason in a zh environment. The daemon
+        // stores the reason verbatim and does not localize it; the empty string
+        // is the locale-neutral default, and callers may pass a localized one.
+        reason: String = "",
     ): Result<InboxItem> = withContext(Dispatchers.IO) {
         runCatching {
             val url = "${companionUrl.trimEnd('/')}/api/v1/inbox/$itemId/reject"
@@ -529,12 +576,12 @@ class GazeDropApiClient(
         }
     }
 
-    suspend fun analyzeKiroshiScan(
+    suspend fun analyzeOptiScan(
         companionUrl: String,
         imageBase64: String,
         hint: String? = null,
         locale: String = "zh-CN",
-    ): Result<KiroshiScanResult> = withContext(Dispatchers.IO) {
+    ): Result<OptiScanResult> = withContext(Dispatchers.IO) {
         runCatching {
             val url = "${companionUrl.trimEnd('/')}/api/v1/scan/analyze"
             requireAllowed(url)
@@ -548,7 +595,7 @@ class GazeDropApiClient(
                 val text = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) throw IOException("POST /api/v1/scan/analyze failed (HTTP ${resp.code}): $text")
                 val obj = GazeDropJsonCodec.json.parseToJsonElement(text).jsonObject
-                GazeDropJsonCodec.parseKiroshiScanResult(obj)
+                GazeDropJsonCodec.parseOptiScanResult(obj)
             }
         }
     }

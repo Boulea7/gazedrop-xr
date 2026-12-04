@@ -8,15 +8,18 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/Boulea7/gazedrop-xr/daemon/internal/capsule"
+	"github.com/Boulea7/gazedrop-xr/daemon/internal/contextbundle"
 	"github.com/Boulea7/gazedrop-xr/daemon/internal/mcp"
 	"github.com/Boulea7/gazedrop-xr/daemon/internal/model"
 	"github.com/Boulea7/gazedrop-xr/daemon/internal/notices"
@@ -45,6 +48,8 @@ func main() {
 		err = runSend(args)
 	case "pack":
 		err = runPack(args)
+	case "sessions":
+		err = runSessions(args)
 	case "beam-context":
 		err = runBeamContext(args)
 	case "inbox":
@@ -89,7 +94,9 @@ Usage:
   gazedrop lock [--to PEER_ID | --url TARGET_URL]
   gazedrop send [FILE] --to PEER_ID|--url TARGET_URL [--clipboard] [--text STR] [--require-consent]
   gazedrop pack [--cwd DIR] [--summary TEXT] [--intent TEXT] [--agent NAME] [--excerpts] [--out FILE.agctx.json]
-  gazedrop beam-context --to PEER_ID|--url TARGET_URL [--cwd DIR | --capsule FILE] [--summary TEXT] [--intent TEXT] [--agent NAME]
+  gazedrop pack --session RUNTIME:SESSION_ID [--messages N] [--diff|--no-diff] [--excerpts|--no-excerpts] [--out FILE.tar.gz]
+  gazedrop sessions [--cwd DIR] [--json]
+  gazedrop beam-context --to PEER_ID|--url TARGET_URL [--cwd DIR | --capsule FILE | --session RUNTIME:SESSION_ID] [--summary TEXT] [--intent TEXT] [--agent NAME]
   gazedrop inbox [--pending] [--json]
   gazedrop approve <ITEM_ID> [--dispatch] [--agent NAME]
   gazedrop reject <ITEM_ID> [--reason TEXT]
@@ -158,6 +165,64 @@ func doAPI(method, baseURL, path string, payload any) ([]byte, error) {
 	}
 	client := &http.Client{Timeout: 60 * time.Second}
 	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("cannot reach gazedropd at %s: %w", baseURL, err)
+	}
+	defer resp.Body.Close()
+	data, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("daemon returned %d: %s", resp.StatusCode, strings.TrimSpace(string(data)))
+	}
+	return data, nil
+}
+
+// doBeamFileMultipart streams a local file to the daemon's beam/file endpoint
+// as multipart/form-data. The daemon forwards the bytes to the paired peer and
+// only returns after the transfer reaches the consent gate, so no client
+// timeout is imposed here.
+func doBeamFileMultipart(baseURL string, fields map[string]string, filePath string) ([]byte, error) {
+	file, err := os.Open(filePath)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+
+	pr, pw := io.Pipe()
+	mw := multipart.NewWriter(pw)
+	go func() {
+		defer pw.Close()
+		for key, value := range fields {
+			if strings.TrimSpace(value) == "" {
+				continue
+			}
+			if err := mw.WriteField(key, value); err != nil {
+				_ = pw.CloseWithError(err)
+				return
+			}
+		}
+		part, err := mw.CreateFormFile("file", filepath.Base(filePath))
+		if err != nil {
+			_ = pw.CloseWithError(err)
+			return
+		}
+		if _, err := io.Copy(part, file); err != nil {
+			_ = pw.CloseWithError(err)
+			return
+		}
+		if err := mw.Close(); err != nil {
+			_ = pw.CloseWithError(err)
+		}
+	}()
+
+	req, err := http.NewRequest(http.MethodPost, strings.TrimRight(baseURL, "/")+"/api/v1/beam/file", pr)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	if tok := strings.TrimSpace(os.Getenv("GAZEDROP_CONTROL_TOKEN")); tok != "" {
+		req.Header.Set("X-GazeDrop-Control-Token", tok)
+	}
+	resp, err := (&http.Client{}).Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("cannot reach gazedropd at %s: %w", baseURL, err)
 	}
@@ -321,15 +386,41 @@ func runSend(args []string) error {
 	if filePath == "" && *text == "" {
 		return errors.New("provide a file path, --text, or --clipboard")
 	}
-	payload := map[string]any{
-		"peer_id":         *peerID,
-		"target_url":      *targetURL,
-		"file_path":       filePath,
-		"text_content":    *text,
-		"filename":        *filename,
-		"require_consent": *requireConsent,
+
+	// The beam endpoint no longer auto-pairs or accepts caller-named server
+	// paths. Establish the pairing through the explicit lock endpoint, then
+	// hand the session to beam/file.
+	lockRaw, err := doAPI(http.MethodPost, *daemonURL, "/api/v1/gaze/lock", map[string]any{
+		"peer_id":      *peerID,
+		"target_url":   *targetURL,
+		"auto_confirm": true,
+	})
+	if err != nil {
+		return fmt.Errorf("establish pairing before send: %w", err)
 	}
-	raw, err := doAPI(http.MethodPost, *daemonURL, "/api/v1/beam/file", payload)
+	var locked model.GazeSession
+	if err := json.Unmarshal(lockRaw, &locked); err != nil {
+		return err
+	}
+
+	var raw []byte
+	if filePath != "" {
+		raw, err = doBeamFileMultipart(*daemonURL, map[string]string{
+			"peer_id":    *peerID,
+			"target_url": *targetURL,
+			"session_id": locked.SessionID,
+			"filename":   *filename,
+		}, filePath)
+	} else {
+		raw, err = doAPI(http.MethodPost, *daemonURL, "/api/v1/beam/file", map[string]any{
+			"peer_id":         *peerID,
+			"target_url":      *targetURL,
+			"session_id":      locked.SessionID,
+			"text_content":    *text,
+			"filename":        *filename,
+			"require_consent": *requireConsent,
+		})
+	}
 	if err != nil {
 		return err
 	}
@@ -348,21 +439,73 @@ func runSend(args []string) error {
 
 func runPack(args []string) error {
 	fs := flag.NewFlagSet("pack", flag.ExitOnError)
-	cwd := fs.String("cwd", ".", "Workspace directory to pack")
+	cwd := fs.String("cwd", ".", "Workspace directory to pack (v1 capsule)")
 	summary := fs.String("summary", "", "Optional context summary")
 	intent := fs.String("intent", "", "Prompt intent for receiver's AI Agent")
 	agent := fs.String("agent", "", "Preferred target agent (claude-code|codex|antigravity|persona|buffin)")
-	excerpts := fs.Bool("excerpts", false, "Include redacted excerpts of key files")
-	outFile := fs.String("out", "", "Write .agctx.json to file instead of stdout")
+	excerpts := fs.Bool("excerpts", false, "Include redacted excerpts of key files (v1 capsule)")
+	outFile := fs.String("out", "", "Output file (.agctx.json for v1, .tar.gz for --session Bundle v2)")
+	sessionRef := fs.String("session", "", "Bundle v2 session selector RUNTIME:SESSION_ID (e.g. claude-code:<uuid>)")
+	messageLimit := fs.Int("messages", model.BundleDefaultMessages, "Bundle v2 recent-message window (max 50)")
+	includeDiff := fs.Bool("diff", true, "Bundle v2: include redacted git diff")
+	includeFileExcerpts := fs.Bool("file-excerpts", true, "Bundle v2: include redacted key-file excerpts")
 	_ = parseFlagsFlexible(fs, args)
 
 	hostname, _ := os.Hostname()
+	sender := model.CapsuleSender{
+		PeerID:      "local-cli",
+		DisplayName: strings.TrimSuffix(hostname, ".local"),
+	}
+
+	// Bundle v2 lane: real session messages + git state + redaction report.
+	if strings.TrimSpace(*sessionRef) != "" {
+		runtime, sessionID, ok := contextbundle.ParseSessionRef(*sessionRef)
+		if !ok {
+			return errors.New("invalid --session selector; want RUNTIME:SESSION_ID (runtime: claude-code|codex|antigravity)")
+		}
+		scanner := contextbundle.NewScanner(contextbundle.Roots{})
+		ref, err := scanner.Find(context.Background(), runtime, sessionID)
+		if err != nil {
+			return err
+		}
+		bundle, err := contextbundle.PackBundle(context.Background(), contextbundle.PackOptions{
+			Ref:                 ref,
+			MessageLimit:        *messageLimit,
+			IncludeDiff:         *includeDiff,
+			IncludeFileExcerpts: *includeFileExcerpts,
+			Sender:              sender,
+			Summary:             *summary,
+			PromptIntent:        *intent,
+			TargetAgent:         *agent,
+		})
+		if err != nil {
+			return err
+		}
+		tarBytes, err := bundle.TarBytes()
+		if err != nil {
+			return err
+		}
+		out := strings.TrimSpace(*outFile)
+		if out == "" {
+			out = fmt.Sprintf("gazedrop-context-%s.tar.gz", bundle.Manifest.BundleID)
+		}
+		if err := os.WriteFile(out, tarBytes, 0o600); err != nil {
+			return err
+		}
+		r := bundle.Manifest.Redaction
+		fmt.Printf("Packed Context Bundle v2 -> %s (%d bytes)\n", out, len(tarBytes))
+		fmt.Printf("  bundle=%s runtime=%s session=%s\n", bundle.Manifest.BundleID, runtime, sessionID)
+		fmt.Printf("  repo=%s branch=%s messages=%d open_files=%d\n",
+			bundle.Manifest.Source.RepoName, bundle.Manifest.Source.Branch,
+			bundle.Manifest.Selection.MessageCount, len(bundle.Manifest.Selection.OpenFiles))
+		fmt.Printf("  redaction: %d secret hits, %d PII hits, %d filtered files (rules %s)\n",
+			r.SecretHits, r.PIIHits, r.FilteredFiles, r.RulesVersion)
+		return nil
+	}
+
 	cap, err := capsule.PackWorkspace(context.Background(), capsule.PackOptions{
-		CWD: *cwd,
-		Sender: model.CapsuleSender{
-			PeerID:      "local-cli",
-			DisplayName: strings.TrimSuffix(hostname, ".local"),
-		},
+		CWD:             *cwd,
+		Sender:          sender,
 		Summary:         *summary,
 		PromptIntent:    *intent,
 		TargetAgent:     *agent,
@@ -389,13 +532,51 @@ func runPack(args []string) error {
 	return err
 }
 
+func runSessions(args []string) error {
+	fs := flag.NewFlagSet("sessions", flag.ExitOnError)
+	cwd := fs.String("cwd", "", "Filter sessions whose workspace is this directory or below")
+	asJSON := fs.Bool("json", false, "Output raw JSON")
+	_ = parseFlagsFlexible(fs, args)
+
+	refs, err := contextbundle.NewScanner(contextbundle.Roots{}).Scan(context.Background(), *cwd)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		raw, err := json.MarshalIndent(map[string]any{"sessions": refs}, "", "  ")
+		if err != nil {
+			return err
+		}
+		fmt.Println(string(raw))
+		return nil
+	}
+	fmt.Printf("AGENT SESSIONS (%d):\n", len(refs))
+	if len(refs) == 0 {
+		fmt.Println("  (no readable Claude Code/Codex/Antigravity session transcripts found)")
+		return nil
+	}
+	for _, ref := range refs {
+		title := ref.Title
+		if len([]rune(title)) > 48 {
+			title = string([]rune(title)[:48]) + "…"
+		}
+		fmt.Printf("  - %s:%s  %s@%s  msgs=%d  last=%s\n",
+			ref.Runtime, ref.SessionID, ref.RepoName, ref.Branch, ref.MessageCount, ref.LastActivityAt)
+		fmt.Printf("      title: %s\n", title)
+	}
+	fmt.Println("\nPack one with: gazedrop pack --session <runtime>:<session-id> --out bundle.tar.gz")
+	return nil
+}
+
 func runBeamContext(args []string) error {
 	fs := flag.NewFlagSet("beam-context", flag.ExitOnError)
 	daemonURL := fs.String("daemon-url", defaultDaemonURL(), "Local gazedropd base URL")
 	peerID := fs.String("to", "", "Target peer_id")
 	targetURL := fs.String("url", "", "Target peer HTTP URL")
-	cwd := fs.String("cwd", "", "Workspace directory to pack & beam")
-	capsuleFile := fs.String("capsule", "", "Existing .agctx.json file to beam")
+	cwd := fs.String("cwd", "", "Workspace directory to pack & beam (v1)")
+	capsuleFile := fs.String("capsule", "", "Existing .agctx.json file to beam (v1)")
+	sessionRef := fs.String("session", "", "Bundle v2 session selector RUNTIME:SESSION_ID")
+	messageLimit := fs.Int("messages", model.BundleDefaultMessages, "Bundle v2 recent-message window (max 50)")
 	summary := fs.String("summary", "", "Context summary")
 	intent := fs.String("intent", "", "Prompt intent for receiver's AI Agent")
 	agent := fs.String("agent", "", "Preferred target agent")
@@ -404,6 +585,41 @@ func runBeamContext(args []string) error {
 
 	if *peerID == "" && *targetURL == "" {
 		return errors.New("specify --to <peer_id> or --url <http://host:port>")
+	}
+
+	// Bundle v2: establish an explicit pairing first, then ask the daemon to
+	// pack the selected local session and stream the tar to the peer.
+	if strings.TrimSpace(*sessionRef) != "" {
+		if _, _, ok := contextbundle.ParseSessionRef(*sessionRef); !ok {
+			return errors.New("invalid --session selector; want RUNTIME:SESSION_ID")
+		}
+		lockRaw, err := doAPI(http.MethodPost, *daemonURL, "/api/v1/gaze/lock", map[string]any{
+			"peer_id":      *peerID,
+			"target_url":   *targetURL,
+			"auto_confirm": true,
+		})
+		if err != nil {
+			return fmt.Errorf("establish pairing before bundle beam: %w", err)
+		}
+		var locked model.GazeSession
+		if err := json.Unmarshal(lockRaw, &locked); err != nil || locked.SessionID == "" {
+			return fmt.Errorf("gaze/lock did not return a session: %s", string(lockRaw))
+		}
+		raw, err := doAPI(http.MethodPost, *daemonURL, "/api/v1/context-bundle/beam", map[string]any{
+			"peer_id":       *peerID,
+			"target_url":    *targetURL,
+			"session_id":    locked.SessionID,
+			"session_ref":   *sessionRef,
+			"message_limit": *messageLimit,
+			"summary":       *summary,
+			"prompt_intent": *intent,
+			"target_agent":  *agent,
+		})
+		if err != nil {
+			return err
+		}
+		fmt.Println(string(raw))
+		return nil
 	}
 
 	payload := map[string]any{
@@ -572,7 +788,7 @@ func runScan(args []string) error {
 	if fs.NArg() < 1 {
 		return errors.New("usage: gazedrop scan <IMAGE_PATH> [--hint TEXT] [--locale zh-CN|en]")
 	}
-	raw, err := doAPI(http.MethodPost, *daemonURL, "/api/v1/scan/analyze", model.KiroshiScanRequest{
+	raw, err := doAPI(http.MethodPost, *daemonURL, "/api/v1/scan/analyze", model.OptiScanRequest{
 		ImagePath: fs.Arg(0),
 		Hint:      *hint,
 		Locale:    *locale,
@@ -584,11 +800,11 @@ func runScan(args []string) error {
 		fmt.Println(string(raw))
 		return nil
 	}
-	var res model.KiroshiScanResult
+	var res model.OptiScanResult
 	if err := json.Unmarshal(raw, &res); err != nil {
 		return err
 	}
-	fmt.Printf("KIROSHI SCAN [%s] (%s · %.0f%%)\n", res.EntityName, res.AnalyzerBackend, res.Confidence*100)
+	fmt.Printf("OPTISCAN SCAN [%s] (%s · %.0f%%)\n", res.EntityName, res.AnalyzerBackend, res.Confidence*100)
 	fmt.Printf("  Category: %s\n", res.Category)
 	fmt.Printf("  Summary:  %s\n", res.Summary)
 	for _, sp := range res.Specs {

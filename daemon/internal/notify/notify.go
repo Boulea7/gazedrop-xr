@@ -14,11 +14,23 @@ import (
 // Notifier delivers native desktop notifications without shell interpolation.
 type Notifier struct {
 	Enabled bool
+	Locale  Locale
 }
 
-// New creates a Notifier. On macOS it uses osascript; on other platforms it is a safe no-op.
+// New creates a Notifier with the locale resolved from the environment and the
+// zh-CN product default. On macOS it uses osascript; on other platforms it is
+// a safe no-op.
 func New(enabled bool) *Notifier {
-	return &Notifier{Enabled: enabled}
+	return NewWithLocale(enabled, ResolveLocale(""))
+}
+
+// NewWithLocale creates a Notifier using an explicit locale; an empty or
+// unsupported locale falls back to environment resolution.
+func NewWithLocale(enabled bool, locale Locale) *Notifier {
+	if NormalizeLocale(string(locale)) == "" {
+		locale = ResolveLocale("")
+	}
+	return &Notifier{Enabled: enabled, Locale: locale}
 }
 
 // Notify displays a native macOS notification with safely escaped AppleScript literals.

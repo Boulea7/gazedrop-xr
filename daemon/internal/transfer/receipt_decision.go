@@ -241,8 +241,7 @@ func (m *Manager) finishDecision(r storedReceipt, saved bool) (model.TransferRec
 	if saved {
 		m.publish("transfer.completed", rec)
 		if m.opts.Notifier != nil {
-			m.opts.Notifier.Notify("GazeDrop XR", fmt.Sprintf("Beamed from %s", sender),
-				fmt.Sprintf("%s (%s) saved to GazeDrop", filepath.Base(rec.SavedPath), humanBytes(rec.TotalBytes)))
+			m.opts.Notifier.NotifyFileSaved(sender, rec.TotalBytes)
 		}
 	} else {
 		m.publish("transfer.failed", rec)

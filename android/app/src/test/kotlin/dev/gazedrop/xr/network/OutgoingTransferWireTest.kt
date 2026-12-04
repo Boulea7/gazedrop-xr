@@ -59,6 +59,47 @@ class OutgoingTransferWireTest {
         assertThrows(FileSizeLimitExceeded::class.java) { X25519CyberSigil.sha256Hex(input.inputStream(), 2) }
     }
 
+    @Test fun onlyARecognizedPeerDenialClosesAFileReceipt() = runBlocking {
+        val target = "http://127.0.0.1:18009"
+        val session = GazeSession(sessionId = "pair", peerId = "desk", targetUrl = target, sessionToken = "fixture",
+            peerName = "Desk", sigil = "fixture", expiresAt = Instant.now().plusSeconds(120).toString())
+        suspend fun error(code: Int, text: String, type: String = "application/json", peer: String = "desk"): Throwable? {
+            val http = OkHttpClient.Builder().addInterceptor { chain ->
+                assertEquals("GET", chain.request().method)
+                val result = Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).message("fixture")
+                if (chain.request().url.encodedPath == "/api/v1/self") {
+                    assertNull(chain.request().header("Authorization"))
+                    assertNull(chain.request().header("X-GazeDrop-Session"))
+                    result.code(200).body("""{"peer_id":"$peer"}""".toResponseBody("application/json".toMediaType())).build()
+                } else {
+                    assertEquals("/api/v1/transfers/receipt/receipt", chain.request().url.encodedPath)
+                    result.code(code).body(text.toResponseBody(type.toMediaType())).build()
+                }
+            }.build()
+            return GazeDropApiClient(http).fetchTransferReceipt(target, session, "receipt").exceptionOrNull()
+        }
+        val go = """{"error":"invalid or expired Gaze-Lock session token","status":401}"""
+        val headset = """{"error":"invalid_session_token"}"""
+        val ended = """{"error":"receipt_access_ended"}"""
+        assertTrue(error(401, go) is ReceiptAccessEnded)
+        assertTrue(error(403, headset) is ReceiptAccessEnded)
+        assertTrue(error(410, ended) is ReceiptAccessEnded)
+        val temporary = listOf(error(403, go), error(401, "<html>Sign in</html>", "text/html"),
+            error(404, headset), error(502, ended), error(403, """{"error":"proxy_login_required"}"""),
+            error(403, "{"), error(403, " ".repeat(1025) + headset), error(401, go, peer = "another-desk"))
+        assertTrue(temporary.all { it is IOException && it !is ReceiptAccessEnded })
+    }
+
+    @Test fun companionHistoryPreservesOnlyKnownReceiptCheckValues() {
+        fun parsed(value: String) = GazeDropJsonCodec.parseTransferRecord(
+            JsonObject(emptyReceipt + ("receipt_check" to JsonPrimitive(value)))).receiptCheck
+        assertEquals("access_ended", parsed("access_ended"))
+        assertEquals("pairing_expired", parsed("pairing_expired"))
+        assertEquals("unavailable", parsed("unavailable"))
+        assertNull(parsed("saved"))
+        assertNull(GazeDropJsonCodec.parseTransferRecord(emptyReceipt).receiptCheck)
+    }
+
     @Test fun verificationStartsOnlyAfterTheMeasuredBodyHasBeenWritten() = runBlocking {
         val target = "http://127.0.0.1:9499"
         val session = GazeSession(sessionId = "pair", peerId = "desk", peerName = "Desk", sigil = "fixture",

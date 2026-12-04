@@ -1,5 +1,6 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react'
-import { FileGlyph, formatFileSize } from './FileDrop'
+import { FileGlyph } from './FileDrop'
+import { formatFileSize } from './format'
 import { COPY, type Locale } from './i18n'
 import { PairingCode, pairingText } from './PairingCode'
 import type { InboxItem } from './protocol/types'
@@ -7,7 +8,7 @@ import { TransferProgress } from './TransferProgress'
 import { excerptText, isTextExcerpt } from './textExcerpt'
 import { verified } from './transferState'
 
-function ExcerptPreview({ text, locale }: { text: string; locale: Locale }) {
+export function ExcerptPreview({ text, locale, label }: { text: string; locale: Locale; label?: string }) {
   const c = COPY[locale]
   const id = useId()
   const body = useRef<HTMLDivElement>(null)
@@ -26,7 +27,7 @@ function ExcerptPreview({ text, locale }: { text: string; locale: Locale }) {
 
   return <>
     <div className={'excerpt-body' + (expanded ? ' expanded' : '')} ref={body} id={id}
-      role="region" aria-label={c.excerptBody} tabIndex={overflows && !expanded ? 0 : undefined} dir="auto">{text}</div>
+      role="region" aria-label={label ?? c.excerptBody} tabIndex={overflows && !expanded ? 0 : undefined} dir="auto">{text}</div>
     {(expanded || overflows) && <button className="quiet excerpt-toggle" type="button" aria-controls={id}
       aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? c.collapseExcerpt : c.expandExcerpt}</button>}
   </>

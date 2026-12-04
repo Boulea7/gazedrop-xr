@@ -14,6 +14,10 @@ Thumbs.db
 *.p12
 *.jks
 *.keystore
+# T08: real release signing material lives only in android/keystore.properties
+# (copy android/keystore.properties.example); never commit it. The pattern also
+# matches a keystore.properties at the repository root.
+keystore.properties
 tailcat.addr
 daemon-token
 .gazedrop/
@@ -36,12 +40,18 @@ daemon/gazedrop
 coverage.txt
 
 # WebSpatial / Node
-web/node_modules/
+# No trailing slash: also matches the machine-local symlink to the main
+# checkout's node_modules used by integration worktrees (never committed).
+web/node_modules
 web/dist/
 web/.vite/
 web/.capture-out/
 web/playwright-report/
 web/test-results/
+
+# Python test caches
+__pycache__/
+*.py[cod]
 
 # Android / Gradle
 android/.gradle/

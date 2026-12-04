@@ -8,8 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -82,7 +85,7 @@ func ToolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "gazedrop_send_file",
-			Description: "Establish an ephemeral X25519 Gaze-Lock session (if needed) and beam a local file or text/clipboard snippet to a LAN peer with SHA-256 verification.",
+			Description: "Create an explicit ephemeral X25519 Gaze-Lock session and beam a local file (streamed as multipart bytes) or text/clipboard snippet to a LAN peer with SHA-256 verification and receiver consent.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -97,18 +100,22 @@ func ToolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "gazedrop_send_context",
-			Description: "Pack a secret-redacted Trisolaran Agent Context Capsule (.agctx.json) from a git workspace (or explicit summary/intent) and beam it to a peer's Consent Gate.",
+			Description: "Pack a secret-redacted Agent Context Capsule (.agctx.json v1 from a git workspace) or a Bundle v2 (real recent Claude Code/Codex session messages + changed files + git status + redaction report, tar.gz) and beam it to a peer's Consent Gate.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"peer_id":          map[string]any{"type": "string", "description": "Target peer_id from gazedrop_list_peers"},
-					"target_url":       map[string]any{"type": "string", "description": "Explicit target peer HTTP URL (optional if peer_id is given)"},
-					"cwd":              map[string]any{"type": "string", "description": "Local workspace directory to inspect via git (secrets auto-redacted)"},
-					"summary":          map[string]any{"type": "string", "description": "Concise summary of current work"},
-					"prompt_intent":    map[string]any{"type": "string", "description": "What the receiver's AI Agent should do next"},
-					"target_agent":     map[string]any{"type": "string", "description": "Preferred receiver agent: claude-code, codex, antigravity, persona, buffin, or auto"},
-					"key_files":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Optional relative key file paths"},
-					"include_excerpts": map[string]any{"type": "boolean", "description": "Include redacted short code excerpts from key files"},
+					"peer_id":               map[string]any{"type": "string", "description": "Target peer_id from gazedrop_list_peers"},
+					"target_url":            map[string]any{"type": "string", "description": "Explicit target peer HTTP URL (optional if peer_id is given)"},
+					"cwd":                   map[string]any{"type": "string", "description": "Local workspace directory to inspect via git (v1 capsule; secrets auto-redacted)"},
+					"session_ref":           map[string]any{"type": "string", "description": "Bundle v2 session selector 'runtime:session-id' (e.g. claude-code:<uuid>, codex:<rollout-uuid>); lists via `gazedrop sessions` CLI"},
+					"message_limit":         map[string]any{"type": "integer", "description": "Bundle v2 recent-message window (default 30, max 50)"},
+					"include_diff":          map[string]any{"type": "boolean", "description": "Bundle v2: include redacted git diff (default true)"},
+					"include_file_excerpts": map[string]any{"type": "boolean", "description": "Bundle v2: include redacted key-file excerpts (default true)"},
+					"summary":               map[string]any{"type": "string", "description": "Concise summary of current work"},
+					"prompt_intent":         map[string]any{"type": "string", "description": "What the receiver's AI Agent should do next"},
+					"target_agent":          map[string]any{"type": "string", "description": "Preferred receiver agent: claude-code, codex, antigravity, persona, buffin, or auto"},
+					"key_files":             map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Optional relative key file paths (v1 capsule)"},
+					"include_excerpts":      map[string]any{"type": "boolean", "description": "Include redacted short code excerpts from key files (v1 capsule)"},
 				},
 			},
 		},
@@ -141,7 +148,7 @@ func ToolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "gazedrop_scan_analyze",
-			Description: "Run Kiroshi optical world/object background analysis on a base64 FOV frame or local image path via configured VLM backends (Ollama/MLX/OpenAI/Gemini/Doubao) or honest local image/metadata inspection.",
+			Description: "Run OptiScan optical world/object background analysis on a base64 FOV frame or local image path via configured VLM backends (Ollama/MLX/OpenAI/Gemini/Doubao) or honest local image/metadata inspection.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -265,9 +272,12 @@ func (s *Server) callTool(ctx context.Context, name string, args map[string]any)
 		return s.doDaemonJSON(ctx, http.MethodGet, "/api/v1/peers", nil)
 
 	case "gazedrop_send_file":
-		return s.doDaemonJSON(ctx, http.MethodPost, "/api/v1/beam/file", args)
+		return s.sendFileTool(ctx, args)
 
 	case "gazedrop_send_context":
+		if strings.TrimSpace(asString(args["session_ref"])) != "" {
+			return s.sendContextBundleTool(ctx, args)
+		}
 		return s.doDaemonJSON(ctx, http.MethodPost, "/api/v1/beam/capsule", args)
 
 	case "gazedrop_inbox_list":
@@ -342,4 +352,185 @@ func (s *Server) doDaemonJSON(ctx context.Context, method, path string, payload 
 		return text, true
 	}
 	return text, false
+}
+
+// sendFileTool implements gazedrop_send_file against the T04 beam contract:
+// the MCP client is a local owner tool, so it first creates an explicit
+// Gaze-Lock session via the owner API, then uploads file bytes as multipart
+// (the daemon no longer accepts caller-named file_path over JSON and no longer
+// auto-handshakes inside beam/file).
+func (s *Server) sendFileTool(ctx context.Context, args map[string]any) (string, bool) {
+	peerID, _ := args["peer_id"].(string)
+	targetURL, _ := args["target_url"].(string)
+	filePath := strings.TrimSpace(asString(args["file_path"]))
+	textContent := strings.TrimSpace(asString(args["text_content"]))
+	filename := strings.TrimSpace(asString(args["filename"]))
+	requireConsent, _ := args["require_consent"].(bool)
+	if filePath == "" && textContent == "" {
+		return `{"error":"file_path or text_content is required"}`, true
+	}
+
+	lockText, lockErr := s.doDaemonJSON(ctx, http.MethodPost, "/api/v1/gaze/lock", map[string]any{
+		"peer_id":      peerID,
+		"target_url":   targetURL,
+		"auto_confirm": true,
+	})
+	if lockErr {
+		return lockText, true
+	}
+	var locked struct {
+		SessionID string `json:"session_id"`
+	}
+	if err := json.Unmarshal([]byte(lockText), &locked); err != nil || strings.TrimSpace(locked.SessionID) == "" {
+		return fmt.Sprintf(`{"error":"gaze/lock did not return a session: %s"}`, lockText), true
+	}
+
+	fields := map[string]string{
+		"peer_id":    peerID,
+		"target_url": targetURL,
+		"session_id": locked.SessionID,
+	}
+	if filename != "" {
+		fields["filename"] = filename
+	}
+	if requireConsent {
+		fields["require_consent"] = "true"
+	}
+
+	if filePath != "" {
+		return s.doDaemonMultipartFile(ctx, fields, filePath)
+	}
+	payload := map[string]any{
+		"peer_id":      peerID,
+		"target_url":   targetURL,
+		"session_id":   locked.SessionID,
+		"text_content": textContent,
+	}
+	if filename != "" {
+		payload["filename"] = filename
+	}
+	if requireConsent {
+		payload["require_consent"] = true
+	}
+	return s.doDaemonJSON(ctx, http.MethodPost, "/api/v1/beam/file", payload)
+}
+
+// sendContextBundleTool implements the Bundle v2 lane of gazedrop_send_context:
+// like send_file it first creates an explicit Gaze-Lock session through the
+// owner API (the bundle beam endpoint never auto-pairs), then asks the daemon
+// to pack the selected local session and stream the tar to the peer.
+func (s *Server) sendContextBundleTool(ctx context.Context, args map[string]any) (string, bool) {
+	peerID, _ := args["peer_id"].(string)
+	targetURL, _ := args["target_url"].(string)
+	sessionRef := strings.TrimSpace(asString(args["session_ref"]))
+	if sessionRef == "" {
+		return `{"error":"session_ref is required for Bundle v2"}`, true
+	}
+	if strings.TrimSpace(peerID) == "" && strings.TrimSpace(targetURL) == "" {
+		return `{"error":"peer_id or target_url is required"}`, true
+	}
+
+	lockText, lockErr := s.doDaemonJSON(ctx, http.MethodPost, "/api/v1/gaze/lock", map[string]any{
+		"peer_id":      peerID,
+		"target_url":   targetURL,
+		"auto_confirm": true,
+	})
+	if lockErr {
+		return lockText, true
+	}
+	var locked struct {
+		SessionID string `json:"session_id"`
+	}
+	if err := json.Unmarshal([]byte(lockText), &locked); err != nil || strings.TrimSpace(locked.SessionID) == "" {
+		return fmt.Sprintf(`{"error":"gaze/lock did not return a session: %s"}`, lockText), true
+	}
+
+	payload := map[string]any{
+		"peer_id":     peerID,
+		"target_url":  targetURL,
+		"session_id":  locked.SessionID,
+		"session_ref": sessionRef,
+	}
+	if v, ok := args["message_limit"].(float64); ok && v > 0 {
+		payload["message_limit"] = int(v)
+	}
+	if v, ok := args["include_diff"].(bool); ok {
+		payload["include_diff"] = v
+	}
+	if v, ok := args["include_file_excerpts"].(bool); ok {
+		payload["include_file_excerpts"] = v
+	}
+	for _, key := range []string{"summary", "prompt_intent", "target_agent"} {
+		if v := strings.TrimSpace(asString(args[key])); v != "" {
+			payload[key] = v
+		}
+	}
+	return s.doDaemonJSON(ctx, http.MethodPost, "/api/v1/context-bundle/beam", payload)
+}
+
+// doDaemonMultipartFile streams a local file as multipart/form-data to the
+// daemon beam endpoint without buffering the whole file in the MCP process.
+func (s *Server) doDaemonMultipartFile(ctx context.Context, fields map[string]string, filePath string) (string, bool) {
+	file, err := os.Open(filePath)
+	if err != nil {
+		return fmt.Sprintf(`{"error":%q}`, err.Error()), true
+	}
+	defer file.Close()
+
+	pr, pw := io.Pipe()
+	mw := multipart.NewWriter(pw)
+	go func() {
+		defer pw.Close()
+		for key, value := range fields {
+			if strings.TrimSpace(value) == "" {
+				continue
+			}
+			if err := mw.WriteField(key, value); err != nil {
+				_ = pw.CloseWithError(err)
+				return
+			}
+		}
+		part, err := mw.CreateFormFile("file", filepath.Base(filePath))
+		if err != nil {
+			_ = pw.CloseWithError(err)
+			return
+		}
+		if _, err := io.Copy(part, file); err != nil {
+			_ = pw.CloseWithError(err)
+			return
+		}
+		if err := mw.Close(); err != nil {
+			_ = pw.CloseWithError(err)
+		}
+	}()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.daemonURL+"/api/v1/beam/file", pr)
+	if err != nil {
+		return fmt.Sprintf(`{"error":%q}`, err.Error()), true
+	}
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	if s.controlToken != "" {
+		req.Header.Set("X-GazeDrop-Control-Token", s.controlToken)
+	}
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		return fmt.Sprintf(`{"error":"failed to reach gazedropd at %s: %v"}`, s.daemonURL, err), true
+	}
+	defer resp.Body.Close()
+	respBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	text := strings.TrimSpace(string(respBytes))
+	if text == "" {
+		text = "{}"
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return text, true
+	}
+	return text, false
+}
+
+func asString(v any) string {
+	if s, ok := v.(string); ok {
+		return s
+	}
+	return ""
 }

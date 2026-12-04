@@ -71,4 +71,26 @@ describe('GazeDrop WebSpatial client & i18n', () => {
       expect(mockFetch).not.toHaveBeenCalled()
     } finally { vi.unstubAllGlobals() }
   })
+
+  it('sends a locale-neutral empty reject reason by default (C-T42)', async () => {
+    const mockFetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ id: 'item-1', kind: 'file', status: 'rejected' }),
+    })
+    vi.stubGlobal('fetch', mockFetch)
+    try {
+      const client = new GazeDropDaemonClient(DEFAULT_DAEMON_URL)
+      const updated = await client.rejectInbox('item-1')
+      expect(updated.status).toBe('rejected')
+      expect(mockFetch).toHaveBeenCalledWith(
+        'http://127.0.0.1:9499/api/v1/inbox/item-1/reject',
+        expect.objectContaining({ method: 'POST', body: JSON.stringify({ reason: '' }) }),
+      )
+      await client.rejectInbox('item-2', '在网页伴侣中拒绝')
+      expect(mockFetch).toHaveBeenLastCalledWith(
+        'http://127.0.0.1:9499/api/v1/inbox/item-2/reject',
+        expect.objectContaining({ body: JSON.stringify({ reason: '在网页伴侣中拒绝' }) }),
+      )
+    } finally { vi.unstubAllGlobals() }
+  })
 })

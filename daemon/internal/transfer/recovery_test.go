@@ -218,8 +218,12 @@ func TestReceiptSessionExpiryDoesNotDiscardTheOwnersFile(t *testing.T) {
 	p.ReceiptExpiresAt = time.Now().Add(-time.Second)
 	rec := receiveFixture(t, NewManager(opts), p)
 	restarted, _ := reopen(t, opts, 1)
-	if _, managed, permitted := restarted.LookupReadOnlyReceipt(rec.TransferID, p.SessionID, fakeToken); !managed || permitted {
-		t.Fatal("read-only receipt outlived original session")
+	// T02/G1 contract: the pairing TTL no longer gates the durable read-only
+	// decision query; the HMAC-capable sender still sees the pending receipt
+	// inside the 24h retention window after the session has expired.
+	remote, managed, permitted := restarted.LookupReadOnlyReceipt(rec.TransferID, p.SessionID, fakeToken)
+	if !managed || !permitted || remote.Status != "pending_approval" {
+		t.Fatalf("durable receipt must remain queryable after pairing TTL: managed=%v permitted=%v remote=%+v", managed, permitted, remote)
 	}
 	if _, err := restarted.FinalizePendingFile(rec.TransferID); err != nil {
 		t.Fatal("owner lost file:", err)

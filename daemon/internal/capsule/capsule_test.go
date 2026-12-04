@@ -27,7 +27,7 @@ func TestRedactTextScrubsSecrets(t *testing.T) {
 		"GITHUB_TOKEN=" + fakeGHKey,
 		"Authorization: Bearer supersecretbearertoken1234567890",
 		fakePEMHead + "\nAAAAb3NzaC1rZXktdjE=\n" + fakePEMTail,
-		"safe line: GazeDrop XR Kiroshi optics",
+		"safe line: GazeDrop XR OptiScan optics",
 	}, "\n")
 
 	cleaned, count := RedactText(sample)
@@ -45,14 +45,14 @@ func TestRedactTextScrubsSecrets(t *testing.T) {
 			t.Fatalf("secret %q leaked after redaction:\n%s", secret, cleaned)
 		}
 	}
-	if !strings.Contains(cleaned, "GazeDrop XR Kiroshi optics") {
+	if !strings.Contains(cleaned, "GazeDrop XR OptiScan optics") {
 		t.Fatalf("safe text was unexpectedly removed")
 	}
 }
 
 func TestPackWorkspaceRedactsAndExcludesSensitiveFiles(t *testing.T) {
 	tmp := t.TempDir()
-	repoDir := filepath.Join(tmp, "demo-sophon-repo")
+	repoDir := filepath.Join(tmp, "demo-relay-repo")
 	if err := os.MkdirAll(repoDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +75,7 @@ func TestPackWorkspaceRedactsAndExcludesSensitiveFiles(t *testing.T) {
 	fakeAntSample := "sk" + "-ant-1234567890abcdef1234567890"
 	fakeGHSample := "ghp" + "_1234567890abcdefghijklmnopqrstuvwx"
 
-	run("init", "-b", "feat/sophon-link")
+	run("init", "-b", "feat/relay-link")
 	if err := os.WriteFile(filepath.Join(repoDir, "main.go"), []byte("package main\n// token="+fakeAntSample+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +83,7 @@ func TestPackWorkspaceRedactsAndExcludesSensitiveFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	run("add", "main.go")
-	run("commit", "-m", "init sophon")
+	run("commit", "-m", "init relay")
 	if err := os.WriteFile(filepath.Join(repoDir, "main.go"), []byte("package main\n// api_key="+fakeAntSample+"\nfunc main(){}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -97,11 +97,11 @@ func TestPackWorkspaceRedactsAndExcludesSensitiveFiles(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PackWorkspace failed: %v", err)
 	}
-	if cap.RepoName != "demo-sophon-repo" {
-		t.Fatalf("expected repo_name demo-sophon-repo, got %q", cap.RepoName)
+	if cap.RepoName != "demo-relay-repo" {
+		t.Fatalf("expected repo_name demo-relay-repo, got %q", cap.RepoName)
 	}
-	if cap.Branch != "feat/sophon-link" {
-		t.Fatalf("expected branch feat/sophon-link, got %q", cap.Branch)
+	if cap.Branch != "feat/relay-link" {
+		t.Fatalf("expected branch feat/relay-link, got %q", cap.Branch)
 	}
 	for _, f := range cap.KeyFiles {
 		if strings.Contains(f, ".env") {

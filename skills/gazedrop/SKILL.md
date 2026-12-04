@@ -1,12 +1,12 @@
 ---
 name: gazedrop
-description: Enable Trisolaran LAN peer-to-peer file, screenshot, and AI Agent Context Capsule beaming between Macs and PICO Space Pro headsets via `gazedropd`, the `gazedrop` CLI, and `gazedrop mcp`. Use when the user wants to discover nearby Macs/Space Pro peers, beam files or screenshots, pack and send an Agent Context Capsule (`.agctx.json`), inspect inbound GazeDrop requests, or set up GazeDrop XR in one command.
+description: Enable consent-first LAN peer-to-peer file, screenshot, and AI Agent Context Capsule relay between Macs and PICO Space Pro headsets via `gazedropd`, the `gazedrop` CLI, and `gazedrop mcp`. Use when the user wants to discover nearby Macs/Space Pro peers, beam files or screenshots, pack and send an Agent Context Capsule (`.agctx.json`), inspect inbound GazeDrop requests, or set up GazeDrop XR in one command.
 ---
 
-# GazeDrop XR — Trisolaran Peer-to-Peer File & Agent Context Beaming
+# GazeDrop XR — Relay Peer-to-Peer File & Agent Context Beaming
 
-> 「不戴 PICO Space Pro 的是面壁者，戴上 Space Pro 的是三体人。」  
-> Glance-to-lock LAN AirDrop & consent-gated AI Agent context telepathy for **PICO Space Pro** (`dev.gazedrop.xr`) + **macOS / Linux / Windows** (`gazedropd :9499`).
+> 对视即锁、隔空闪传：文件、扫描档案与 Agent 上下文在设备之间直接接力。  
+> Look-to-lock LAN AirDrop, OptiScan object scanning & consent-gated Agent Context Capsule relay for **PICO Space Pro** (`dev.gazedrop.xr`) + **macOS / Linux / Windows** (`gazedropd :9499`).
 
 ## One-Command Bootstrap (Claude Code / Codex / Antigravity)
 
@@ -64,7 +64,7 @@ Once `gazedrop mcp` is registered, prefer calling its structured tools directly:
 3. **`gazedrop_send_context`** `[Write — ask user before beaming]` — Packs a secret-redacted `.agctx.json` Context Capsule from the workspace (`cwd`, summary, key files, prompt intent) and beams it to the peer's Consent Gate.
 4. **`gazedrop_inbox_list`** `[Read-only]` — Lists inbound files and Context Capsules (`pending_approval`, `saved`, `dispatched`, `rejected`).
 5. **`gazedrop_approve_dispatch`** `[Write — requires explicit user approval]` — Saves an inbound file/capsule, dispatches a capsule to a chosen local agent (`claude-code`, `codex`, `antigravity`, `persona`, `buffin`) with real receipt tracking, or rejects it.
-6. **`gazedrop_scan_analyze`** `[Read-only]` — Runs Kiroshi Optical Object/World Scanner analysis (`POST /api/v1/scan/analyze`) via local Ollama/MLX VLM, configured Vision API, or local image/EXIF/QR inspection.
+6. **`gazedrop_scan_analyze`** `[Read-only]` — Runs OptiScan Optical Object/World Scanner analysis (`POST /api/v1/scan/analyze`) via local Ollama/MLX VLM, configured Vision API, or local image/EXIF/QR inspection.
 
 ## CLI Quick Reference (`gazedrop`)
 
@@ -96,7 +96,7 @@ gazedrop approve <item_id>
 gazedrop approve <item_id> --dispatch --agent claude-code
 gazedrop reject <item_id> --reason "Not expected"
 
-# Run Kiroshi optical world/object analysis on an image or FOV capture
+# Run OptiScan optical world/object analysis on an image or FOV capture
 gazedrop scan ./capture.png --hint "workstation monitor" --locale zh-CN
 
 # Stream real-time WebSocket events

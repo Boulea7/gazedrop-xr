@@ -51,7 +51,7 @@ class GazeDropProtocolAndRadarTest {
     }
 
     @Test
-    fun parsesDaemonPeersSnapshotAndKiroshiScanResult() {
+    fun parsesDaemonPeersSnapshotAndOptiScanResult() {
         val rawPeers = """
             {
               "self": {
@@ -101,13 +101,13 @@ class GazeDropProtocolAndRadarTest {
               "confidence": 0.94,
               "summary": "Flagship Spatial MR headset",
               "specs": [{"label":"SoC","value":"Snapdragon 8 Elite"}],
-              "lore_tags": ["kiroshi","spatial"],
+              "lore_tags": ["optiscan","spatial"],
               "detected_text": "B3110",
               "suggested_actions": ["Beam to Claude Code"],
               "analyzer_backend": "ollama-llava"
             }
         """.trimIndent()
-        val scan = GazeDropJsonCodec.parseKiroshiScanResult(
+        val scan = GazeDropJsonCodec.parseOptiScanResult(
             GazeDropJsonCodec.json.parseToJsonElement(scanJson).jsonObject,
         )
         assertEquals("PICO Space Pro", scan.entityName)

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { GazeDropDaemonClient } from './api/client'
 import type { GazeSession, IdentityCard, InboxItem, PeersSnapshot, TransferRecord, WsEnvelope } from './protocol/types'
 import { isTextExcerpt } from './textExcerpt'
-import { mergeTransfer } from './transferState'
+import { hasDeliveryReceipt, mergeTransfer, receiptAccessEnded, sameReceipt } from './transferState'
 import { pairingText } from './PairingCode'
 
 export function usableSession(session: GazeSession, now = Date.now()) {
@@ -35,6 +35,7 @@ function updateSnapshot(state: PeersSnapshot, event: WsEnvelope): PeersSnapshot 
   if (type.startsWith('transfer.')) {
     const item = payload as TransferRecord
     const previous = state.transfers?.find((p) => p.transfer_id === item.transfer_id)
+    if (type === 'transfer.receipt' && (!previous || !sameReceipt(previous, item))) return state
     if (previous && (previous.peer_id !== item.peer_id || previous.session_id !== item.session_id ||
         previous.direction !== item.direction || (previous.sha256 && item.sha256 && previous.sha256 !== item.sha256))) return state
     return item.transfer_id ? { ...state, transfers: insert(state.transfers, mergeTransfer(previous, item, type === 'transfer.receipt'), 'transfer_id') } : state
@@ -136,7 +137,7 @@ export function useCompanion(client: GazeDropDaemonClient) {
 
   // The recipient decides after the upload finishes; the local daemon tracks that receipt by ID.
   const pendingIds = JSON.stringify((snapshot.transfers ?? [])
-    .filter((item) => item.direction === 'send' && item.status === 'pending_approval')
+    .filter((item) => item.status === 'pending_approval' && hasDeliveryReceipt(item) && !receiptAccessEnded(item.receipt_check))
     .map((item) => item.transfer_id).sort())
   useEffect(() => {
     const ids = JSON.parse(pendingIds) as string[]

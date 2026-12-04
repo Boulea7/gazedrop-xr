@@ -46,7 +46,7 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="*/*" />
             </intent-filter>
-            <!-- Deep link handoff from NetSight MR Kiroshi Scanner: gazedrop://beam?peer=... -->
+            <!-- Deep link handoff from NetSight MR Cyber Optics scanner: gazedrop://beam?peer=... -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -59,7 +59,7 @@
             <meta-data
                 android:name="pico.spatial.windowcontainer.id"
                 android:value="GazeDropRadarDeck" />
-            <!-- 1 = Form.Planar (Shared Space Kiroshi Radar HUD + Full Space MR Stage promotion) -->
+            <!-- 1 = Form.Planar (Shared Space OptiScan Radar HUD + Full Space MR Stage promotion) -->
             <meta-data
                 android:name="pico.spatial.windowcontainer.style"
                 android:value="1" />
