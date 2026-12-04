@@ -115,6 +115,58 @@ jobs:
           python -m pip install 'Pillow==13.0.0'
           python scripts/test_icon.py
 
+  android-release:
+    name: PICO Android release signing chain (ephemeral keystore)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Accept Android SDK licenses and ensure API 35 build-tools
+        run: |
+          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n1)"
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" >/dev/null
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-home-cache-cleanup: true
+      - name: Generate ephemeral CI keystore (runner temp only, never committed)
+        working-directory: android
+        run: |
+          # PKCS12 (keytool default on JDK 21) requires the key password to match
+          # the store password; this throwaway keystore exists only for this job.
+          keytool -genkeypair -v \
+            -keystore "$RUNNER_TEMP/gazedrop-ci-release.jks" \
+            -alias gazedrop-ci -keyalg RSA -keysize 2048 -validity 1 \
+            -storepass ci-ephemeral-keystore-pass \
+            -dname "CN=GazeDrop CI Ephemeral, O=GazeDrop, C=US"
+      - name: Report release signing configuration
+        working-directory: android
+        env:
+          GAZEDROP_KEYSTORE_PATH: ${{ runner.temp }}/gazedrop-ci-release.jks
+          GAZEDROP_KEYSTORE_PASSWORD: ci-ephemeral-keystore-pass
+          GAZEDROP_KEY_ALIAS: gazedrop-ci
+          GAZEDROP_KEY_PASSWORD: ci-ephemeral-keystore-pass
+        run: ./gradlew releaseSigningStatus --no-daemon
+      - name: Assemble signed release APK
+        working-directory: android
+        env:
+          GAZEDROP_KEYSTORE_PATH: ${{ runner.temp }}/gazedrop-ci-release.jks
+          GAZEDROP_KEYSTORE_PASSWORD: ci-ephemeral-keystore-pass
+          GAZEDROP_KEY_ALIAS: gazedrop-ci
+          GAZEDROP_KEY_PASSWORD: ci-ephemeral-keystore-pass
+        run: ./gradlew assembleRelease --no-daemon
+      - name: Verify release certificate is not the Android debug certificate
+        run: scripts/verify-release-signature.sh android/app/build/outputs/apk/release/app-release.apk --require-non-debug
+      - name: Verify release APK 16KB ELF page alignment
+        working-directory: android
+        run: |
+          APK="app/build/outputs/apk/release/app-release.apk"
+          ZIPALIGN="$(find "$ANDROID_HOME/build-tools" -name zipalign -type f | sort -V | tail -n1)"
+          "$ZIPALIGN" -c -P 16 4 "$APK"
+
   audit:
     name: Zero-Leak & Hygiene Audit
     runs-on: ubuntu-latest
@@ -125,6 +177,10 @@ jobs:
           python3 scripts/zero-leak-audit.py
           if git ls-files | grep -E '\.(pem|key|p12|jks|keystore|apk|mp4|mov)$'; then
             echo "Forbidden binary or key file tracked in git!"
+            exit 1
+          fi
+          if git ls-files | grep -E '(^|/)keystore\.properties$'; then
+            echo "android/keystore.properties with real passwords must never be tracked; commit keystore.properties.example only."
             exit 1
           fi
           if git grep -nE 'BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY|ghp_[A-Za-z0-9]{30,}|sk-[A-Za-z0-9]{20,}' -- ':!.github/workflows/ci.yml'; then
