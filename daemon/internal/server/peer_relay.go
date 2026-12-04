@@ -21,6 +21,7 @@ var relayRequestHeaders = []string{
 	"X-GazeDrop-Transfer-ID", "X-GazeDrop-Filename", "X-GazeDrop-Filename-UTF8",
 	"X-GazeDrop-Mime", "X-GazeDrop-Size", "X-GazeDrop-SHA256", "X-GazeDrop-Kind",
 	"X-GazeDrop-Require-Consent", capsuleIDHeader,
+	"X-GazeDrop-Bundle-ID", "X-GazeDrop-Bundle-Bytes",
 }
 
 // Keep interim responses and trailers in a private header map. ReverseProxy can
@@ -66,6 +67,9 @@ func allowedPeerRequest(r *http.Request) bool {
 		return r.Method == http.MethodPost && u.RawQuery == ""
 	}
 	if u.Path == textExcerptPath {
+		return r.Method == http.MethodPost && u.RawQuery == ""
+	}
+	if u.Path == contextBundlePath {
 		return r.Method == http.MethodPost && u.RawQuery == ""
 	}
 	if textReceiptPath.MatchString(u.Path) {
@@ -119,12 +123,21 @@ func NewPeerRelay(listenAddr, upstreamAddr string) (http.Handler, error) {
 			headers := make(http.Header)
 			isTransfer := strings.HasPrefix(pr.In.URL.Path, "/api/v1/transfers/")
 			isExcerpt := pr.In.URL.Path == textExcerptPath || textReceiptPath.MatchString(pr.In.URL.Path)
+			isBundle := pr.In.URL.Path == contextBundlePath
 			for _, key := range relayRequestHeaders {
 				if key == capsuleIDHeader && (!isExcerpt || pr.In.Method != http.MethodGet) {
 					continue
 				}
-				if !isTransfer && key != "Content-Type" && !(isExcerpt && (key == "Authorization" || key == "X-GazeDrop-Session" || key == capsuleIDHeader)) {
+				if (key == "X-GazeDrop-Bundle-ID" || key == "X-GazeDrop-Bundle-Bytes") && !isBundle {
 					continue
+				}
+				if !isTransfer && key != "Content-Type" {
+					excerptAllowed := isExcerpt && (key == "Authorization" || key == "X-GazeDrop-Session" || key == capsuleIDHeader)
+					bundleAllowed := isBundle && (key == "Authorization" || key == "X-GazeDrop-Session" ||
+						key == "X-GazeDrop-SHA256" || key == "X-GazeDrop-Bundle-ID" || key == "X-GazeDrop-Bundle-Bytes")
+					if !excerptAllowed && !bundleAllowed {
+						continue
+					}
 				}
 				if value := pr.Out.Header.Get(key); value != "" {
 					headers.Set(key, value)

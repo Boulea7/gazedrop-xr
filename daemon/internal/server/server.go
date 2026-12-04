@@ -20,6 +20,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Boulea7/gazedrop-xr/daemon/internal/capsule"
+	"github.com/Boulea7/gazedrop-xr/daemon/internal/contextbundle"
 	"github.com/Boulea7/gazedrop-xr/daemon/internal/discovery"
 	"github.com/Boulea7/gazedrop-xr/daemon/internal/events"
 	"github.com/Boulea7/gazedrop-xr/daemon/internal/handshake"
@@ -43,11 +44,16 @@ type Config struct {
 	StagingDir       string
 	LegacyPendingDir string
 	InboxDir         string
-	SyncClipboard    bool
-	DispatchExec     bool
-	DisableMDNS      bool
-	DisableScan      bool
-	DisableNotify    bool
+	// BundleDir stores received Context Bundle v2 directories and their staging
+	// area (default ~/.gazedrop/bundles).
+	BundleDir string
+	// ContextBundleRoots overrides native agent session store roots (tests).
+	ContextBundleRoots contextbundle.Roots
+	SyncClipboard      bool
+	DispatchExec       bool
+	DisableMDNS        bool
+	DisableScan        bool
+	DisableNotify      bool
 	// ControlToken, when non-empty, requires every loopback owner/control route
 	// to present X-GazeDrop-Control-Token with the same value. Empty keeps the
 	// loopback-only boundary for backward compatibility with the same-origin Web
@@ -61,6 +67,7 @@ type Config struct {
 	HandshakeLimiter *handshake.RateLimiter
 	HTTPClient       *http.Client
 	DispatchFn       capsule.DispatchFunc
+	BundleDispatchFn capsule.BundleDispatchFunc
 	AgentScannerFn   func(context.Context) []model.ActiveAgent
 	ScanOptions      scan.Options
 }
@@ -75,6 +82,7 @@ type Server struct {
 	handshakeLimit *handshake.RateLimiter
 	Transfer       *transfer.Manager
 	Inbox          *capsule.InboxManager
+	BundleScanner  *contextbundle.Scanner
 	Scanner        *scan.Analyzer
 	Notifier       *notify.Notifier
 	handler        http.Handler
@@ -124,15 +132,18 @@ func New(cfg Config) *Server {
 		hsLimit = handshake.NewRateLimiter(handshake.DefaultHandshakeRateLimit, handshake.DefaultHandshakeRateWindow)
 	}
 	inbox := capsule.NewInboxManager(capsule.InboxOptions{
-		LocalPeerID:   reg.Self().PeerID,
-		PairingActive: func(id string) bool { p, ok := hs.Get(id); return ok && p.Status == "locked" },
-		InboxDir:      cfg.InboxDir,
-		DispatchExec:  cfg.DispatchExec,
-		Hub:           hub,
-		Notifier:      notifier,
-		HTTPClient:    &peerClient,
-		DispatchFn:    cfg.DispatchFn,
+		LocalPeerID:      reg.Self().PeerID,
+		PairingActive:    func(id string) bool { p, ok := hs.Get(id); return ok && p.Status == "locked" },
+		InboxDir:         cfg.InboxDir,
+		BundleDir:        cfg.BundleDir,
+		DispatchExec:     cfg.DispatchExec,
+		Hub:              hub,
+		Notifier:         notifier,
+		HTTPClient:       &peerClient,
+		DispatchFn:       cfg.DispatchFn,
+		BundleDispatchFn: cfg.BundleDispatchFn,
 	})
+	bundleScanner := contextbundle.NewScanner(cfg.ContextBundleRoots)
 
 	fileClient := peerClient
 	if cfg.HTTPClient == nil {
@@ -167,6 +178,7 @@ func New(cfg Config) *Server {
 		handshakeLimit: hsLimit,
 		Transfer:       xfer,
 		Inbox:          inbox,
+		BundleScanner:  bundleScanner,
 		Scanner:        scanner,
 		Notifier:       notifier,
 	}
@@ -232,6 +244,7 @@ func (s *Server) Start(ctx context.Context) (startErr error) {
 				return
 			case now := <-ticker.C:
 				s.Inbox.PruneTextExcerpts(now)
+				s.Inbox.PruneBundles(now)
 				if err := s.Transfer.PruneRecovered(now); err != nil {
 					log.Print("could not clean up expired file receipts; will retry")
 				}
@@ -277,6 +290,8 @@ func (s *Server) buildRouter() http.Handler {
 	mux.HandleFunc("POST /api/v1/capsules/receive", s.handleCapsuleReceive)
 	mux.HandleFunc("POST "+textExcerptPath, s.handleTextExcerpt)
 	mux.HandleFunc("GET /api/v1/capsules/{id}/receipt", s.handleTextReceipt)
+	// Context Bundle v2 tar lane (P2P paired face; auth inside the handler).
+	mux.HandleFunc("POST /api/v1/context-bundles", s.handleContextBundleReceive)
 
 	// Local control and event streams are available from the owner loopback connection.
 	mux.Handle("GET /ws", s.requireLocalControl(http.HandlerFunc(s.Hub.ServeWS)))
@@ -288,6 +303,9 @@ func (s *Server) buildRouter() http.Handler {
 	mux.Handle("POST /api/v1/beam/clipboard", s.requireLocalControl(http.HandlerFunc(s.handleBeamClipboard)))
 	mux.Handle("POST /api/v1/capsule/pack", s.requireLocalControl(http.HandlerFunc(s.handleCapsulePack)))
 	mux.Handle("POST /api/v1/beam/capsule", s.requireLocalControl(http.HandlerFunc(s.handleBeamCapsule)))
+	mux.Handle("GET /api/v1/context-bundle/sessions", s.requireLocalControl(http.HandlerFunc(s.handleContextBundleSessions)))
+	mux.Handle("POST /api/v1/context-bundle/pack", s.requireLocalControl(http.HandlerFunc(s.handleContextBundlePack)))
+	mux.Handle("POST /api/v1/context-bundle/beam", s.requireLocalControl(http.HandlerFunc(s.handleContextBundleBeam)))
 	mux.Handle("GET /api/v1/transfers", s.requireLocalControl(http.HandlerFunc(s.handleListTransfers)))
 	mux.Handle("GET /api/v1/transfers/{id}", s.requireLocalControl(http.HandlerFunc(s.handleGetTransfer)))
 	mux.Handle("GET /api/v1/transfers/{id}/download", s.requireLocalControl(http.HandlerFunc(s.handleDownloadTransfer)))
@@ -346,7 +364,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSelf(w http.ResponseWriter, r *http.Request) {
 	card := s.Registry.Self()
-	card.Capabilities = append(card.Capabilities, capsule.TextExcerptKind)
+	card.Capabilities = append(card.Capabilities, capsule.TextExcerptKind, model.ContextBundleCap)
 	if !isLoopbackRemote(r.RemoteAddr) || !isLoopbackRemote(r.Host) {
 		// LAN peers only need identity, capabilities and reachable addresses
 		// (the receipt peer-match reads peer_id). Do not expose local agent
@@ -1266,7 +1284,7 @@ func corsMiddleware(next http.Handler) http.Handler {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Vary", "Origin")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-GazeDrop-Session, X-GazeDrop-Token, X-GazeDrop-Control-Token, X-GazeDrop-Transfer-ID, X-GazeDrop-Sender-ID, X-GazeDrop-Sender-Name, X-GazeDrop-Filename, X-GazeDrop-Filename-UTF8, X-GazeDrop-Mime, X-GazeDrop-Size, X-GazeDrop-SHA256, X-GazeDrop-Kind, X-GazeDrop-Require-Consent")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-GazeDrop-Session, X-GazeDrop-Token, X-GazeDrop-Control-Token, X-GazeDrop-Transfer-ID, X-GazeDrop-Sender-ID, X-GazeDrop-Sender-Name, X-GazeDrop-Filename, X-GazeDrop-Filename-UTF8, X-GazeDrop-Mime, X-GazeDrop-Size, X-GazeDrop-SHA256, X-GazeDrop-Kind, X-GazeDrop-Require-Consent, X-GazeDrop-Bundle-ID, X-GazeDrop-Bundle-Bytes")
 		}
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)

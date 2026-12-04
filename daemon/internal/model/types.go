@@ -159,18 +159,21 @@ type TransferRecord struct {
 
 // InboxItem represents a received Context Capsule or consent-gated file awaiting explicit approval.
 type InboxItem struct {
-	Purpose         string          `json:"purpose,omitempty"`
-	CapsuleID       string          `json:"capsule_id,omitempty"`
-	ID              string          `json:"id"`
-	Kind            string          `json:"kind"`   // capsule | file | clipboard
-	Status          string          `json:"status"` // pending_approval | saved | dispatched | rejected
-	RejectOnly      bool            `json:"reject_only,omitempty"`
-	SessionID       string          `json:"session_id,omitempty"`
-	Sigil           string          `json:"sigil,omitempty"`
-	SigilSymbols    []string        `json:"sigil_symbols,omitempty"`
-	SigilNames      []string        `json:"sigil_names,omitempty"`
-	Sender          CapsuleSender   `json:"sender"`
-	Capsule         *ContextCapsule `json:"capsule,omitempty"`
+	Purpose      string          `json:"purpose,omitempty"`
+	CapsuleID    string          `json:"capsule_id,omitempty"`
+	ID           string          `json:"id"`
+	Kind         string          `json:"kind"`   // capsule | file | clipboard
+	Status       string          `json:"status"` // pending_approval | saved | dispatched | rejected
+	RejectOnly   bool            `json:"reject_only,omitempty"`
+	SessionID    string          `json:"session_id,omitempty"`
+	Sigil        string          `json:"sigil,omitempty"`
+	SigilSymbols []string        `json:"sigil_symbols,omitempty"`
+	SigilNames   []string        `json:"sigil_names,omitempty"`
+	Sender       CapsuleSender   `json:"sender"`
+	Capsule      *ContextCapsule `json:"capsule,omitempty"`
+	// Bundle is the v2 Context Bundle manifest for Kind=="context_bundle" items.
+	Bundle          *BundleManifest `json:"bundle,omitempty"`
+	BundlePath      string          `json:"bundle_path,omitempty"` // staging dir before decision, final bundle dir after save
 	Transfer        *TransferRecord `json:"transfer,omitempty"`
 	SavedPath       string          `json:"saved_path,omitempty"`
 	DispatchedAgent string          `json:"dispatched_agent,omitempty"`
