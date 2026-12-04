@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -47,10 +48,15 @@ type Config struct {
 	DisableMDNS      bool
 	DisableScan      bool
 	DisableNotify    bool
-	HTTPClient       *http.Client
-	DispatchFn       capsule.DispatchFunc
-	AgentScannerFn   func(context.Context) []model.ActiveAgent
-	ScanOptions      scan.Options
+	// ControlToken, when non-empty, requires every loopback owner/control route
+	// to present X-GazeDrop-Control-Token with the same value. Empty keeps the
+	// loopback-only boundary for backward compatibility with the same-origin Web
+	// companion and local CLI defaults.
+	ControlToken   string
+	HTTPClient     *http.Client
+	DispatchFn     capsule.DispatchFunc
+	AgentScannerFn func(context.Context) []model.ActiveAgent
+	ScanOptions    scan.Options
 }
 
 // Server owns all GazeDrop XR subsystems and exposes the REST + WebSocket API.
@@ -284,13 +290,24 @@ func (s *Server) buildRouter() http.Handler {
 	return corsMiddleware(mux)
 }
 
+// controlTokenHeader is the shared-secret header used by the local CLI and MCP
+// client when the daemon is started with --control-token / GAZEDROP_CONTROL_TOKEN.
+const controlTokenHeader = "X-GazeDrop-Control-Token"
+
 func (s *Server) requireLocalControl(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if isLoopbackRemote(r.RemoteAddr) && isLoopbackRemote(r.Host) {
-			next.ServeHTTP(w, r)
+		if !isLoopbackRemote(r.RemoteAddr) || !isLoopbackRemote(r.Host) {
+			writeError(w, http.StatusForbidden, "local control requires a loopback connection")
 			return
 		}
-		writeError(w, http.StatusForbidden, "local control requires a loopback connection")
+		if expected := strings.TrimSpace(s.cfg.ControlToken); expected != "" {
+			provided := strings.TrimSpace(r.Header.Get(controlTokenHeader))
+			if provided == "" || subtle.ConstantTimeCompare([]byte(provided), []byte(expected)) != 1 {
+				writeError(w, http.StatusUnauthorized, "valid local control token required")
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
 	})
 }
 
@@ -769,17 +786,35 @@ func (s *Server) ensureOutboundSession(ctx context.Context, peerID, targetURL, s
 	return sess, nil
 }
 
+// requireOutboundSession resolves an already-established pairing for an owner
+// beam request. It never initiates a handshake: beam/file must not auto-pair an
+// attacker-supplied target_url without an explicit owner lock action.
+func (s *Server) requireOutboundSession(peerID, targetURL, sessionID string) (model.GazeSession, error) {
+	if sessionID != "" {
+		sess, ok := s.Handshake.Get(sessionID)
+		if !ok || !sess.MatchesDestination(peerID, targetURL) {
+			return model.GazeSession{}, errors.New("selected pairing is expired or does not match this device")
+		}
+		return sess, nil
+	}
+	if sess, ok := s.Handshake.FindActiveByPeer(peerID, targetURL); ok {
+		return sess, nil
+	}
+	return model.GazeSession{}, errors.New("no established pairing for this destination; lock the device first")
+}
+
 func (s *Server) handleBeamFile(w http.ResponseWriter, r *http.Request) {
 	var (
 		transferID string
 		peerID     string
 		targetURL  string
 		sessionID  string
-		filePath   string
 		filename   string
 		mimeType   string
 		kind       string
 		content    []byte
+		stream     io.ReadSeeker
+		streamSize int64
 	)
 
 	ct := strings.ToLower(r.Header.Get("Content-Type"))
@@ -799,16 +834,11 @@ func (s *Server) handleBeamFile(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer f.Close()
-		data, err := io.ReadAll(io.LimitReader(f, (256<<20)+1))
-		if err != nil {
-			writeError(w, http.StatusBadRequest, "read multipart file: "+err.Error())
+		if hdr.Size > s.Transfer.MaxBytes() {
+			writeError(w, http.StatusRequestEntityTooLarge, "file exceeds the configured transfer limit")
 			return
 		}
-		if len(data) > 256<<20 {
-			writeError(w, http.StatusRequestEntityTooLarge, "file exceeds 256 MiB form upload limit")
-			return
-		}
-		content = data
+		stream, streamSize = f, hdr.Size
 		filename = firstNonEmpty(r.FormValue("filename"), hdr.Filename)
 		mimeType = firstNonEmpty(r.FormValue("mime"), hdr.Header.Get("Content-Type"))
 	} else {
@@ -828,11 +858,17 @@ func (s *Server) handleBeamFile(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "invalid beam file JSON: "+err.Error())
 			return
 		}
+		// The HTTP control API never reads caller-named server paths: that
+		// confused-deputy vector allowed a loopback/web caller to exfiltrate
+		// arbitrary daemon-readable files. Clients upload bytes instead.
+		if strings.TrimSpace(req.FilePath) != "" {
+			writeError(w, http.StatusBadRequest, "file_path is no longer accepted by the beam API; upload the file content as multipart or content_base64")
+			return
+		}
 		transferID = req.TransferID
 		peerID = req.PeerID
 		targetURL = req.TargetURL
 		sessionID = req.SessionID
-		filePath = req.FilePath
 		filename = req.Filename
 		mimeType = req.Mime
 		kind = req.Kind
@@ -856,14 +892,14 @@ func (s *Server) handleBeamFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "peer not found; pass valid peer_id or target_url")
 		return
 	}
-	if filePath == "" && content == nil {
-		writeError(w, http.StatusBadRequest, "file_path, content_base64, text_content, or multipart file is required")
+	if stream == nil && content == nil {
+		writeError(w, http.StatusBadRequest, "content_base64, text_content, or multipart file is required")
 		return
 	}
 
-	sess, err := s.ensureOutboundSession(r.Context(), peerCard.PeerID, resolvedURL, sessionID)
+	sess, err := s.requireOutboundSession(peerCard.PeerID, resolvedURL, sessionID)
 	if err != nil {
-		writeError(w, http.StatusBadGateway, err.Error())
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
@@ -876,11 +912,12 @@ func (s *Server) handleBeamFile(w http.ResponseWriter, r *http.Request) {
 		SessionToken: sess.SessionToken,
 		Sigil:        sess.Sigil,
 		Sender:       s.Registry.Self(),
-		FilePath:     filePath,
 		Filename:     filename,
 		MimeType:     mimeType,
 		Kind:         kind,
 		Content:      content,
+		Stream:       stream,
+		StreamSize:   streamSize,
 	})
 	if err != nil {
 		status := http.StatusBadGateway
@@ -1186,14 +1223,16 @@ func corsMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := r.Header.Get("Origin")
 		if origin != "" {
-			if !isAllowedOrigin(origin) {
+			if !isAllowedOrigin(origin, r.Host) {
+				// Reject at the middleware for every method, including simple
+				// cross-origin POSTs that would otherwise reach the handler.
 				writeError(w, http.StatusForbidden, "untrusted browser origin")
 				return
 			}
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Vary", "Origin")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-GazeDrop-Session, X-GazeDrop-Token, X-GazeDrop-Transfer-ID, X-GazeDrop-Sender-ID, X-GazeDrop-Sender-Name, X-GazeDrop-Filename, X-GazeDrop-Filename-UTF8, X-GazeDrop-Mime, X-GazeDrop-Size, X-GazeDrop-SHA256, X-GazeDrop-Kind, X-GazeDrop-Require-Consent")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-GazeDrop-Session, X-GazeDrop-Token, X-GazeDrop-Control-Token, X-GazeDrop-Transfer-ID, X-GazeDrop-Sender-ID, X-GazeDrop-Sender-Name, X-GazeDrop-Filename, X-GazeDrop-Filename-UTF8, X-GazeDrop-Mime, X-GazeDrop-Size, X-GazeDrop-SHA256, X-GazeDrop-Kind, X-GazeDrop-Require-Consent")
 		}
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
@@ -1203,13 +1242,33 @@ func corsMiddleware(next http.Handler) http.Handler {
 	})
 }
 
-func isAllowedOrigin(origin string) bool {
+// devOrigins are the explicit Vite dev/preview origins used while developing
+// the React companion against this daemon. They are fixed ports, not a wildcard
+// over every loopback port.
+var devOrigins = map[string]bool{
+	"http://127.0.0.1:5179": true,
+	"http://localhost:5179": true,
+	"http://127.0.0.1:4179": true,
+	"http://localhost:4179": true,
+}
+
+// isAllowedOrigin permits only the daemon's own browser origin (Origin host:port
+// exactly matching the request Host, which covers the same-origin built WebUI
+// and the Vite proxy) plus the fixed local Vite dev/preview origins. Arbitrary
+// loopback origins on other ports (other local dev servers, malicious local
+// pages) are no longer reflected.
+func isAllowedOrigin(origin, requestHost string) bool {
 	u, err := url.Parse(origin)
 	if err != nil || u.User != nil || u.Path != "" || u.Opaque != "" || u.RawQuery != "" || u.Fragment != "" {
 		return false
 	}
-	return (u.Scheme == "http" || u.Scheme == "https" || u.Scheme == "capacitor") && isLoopbackRemote(u.Host)
-
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return false
+	}
+	if strings.EqualFold(u.Host, strings.TrimSpace(requestHost)) && requestHost != "" {
+		return true
+	}
+	return devOrigins[strings.ToLower(origin)]
 }
 
 func isLoopbackRemote(remoteAddr string) bool {

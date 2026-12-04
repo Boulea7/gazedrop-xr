@@ -36,7 +36,7 @@ func TestSenderLabelBoundaries(t *testing.T) {
 		{name: "128 runes exactly", raw: strings.Repeat("a", 128), want: strings.Repeat("a", 128)},
 		{name: "128th rune is space with more name after", raw: spaceAtCap, want: strings.Repeat("a", 127)},
 		{name: "exact cap ending in space", raw: exactCapTrailingSpace, want: strings.Repeat("a", 127)},
-		{name: "trailing space beyond cap is trimmed first", raw: strings.Repeat("a", 128)+" ", want: strings.Repeat("a", 128)},
+		{name: "trailing space beyond cap is trimmed first", raw: strings.Repeat("a", 128) + " ", want: strings.Repeat("a", 128)},
 		{name: "unicode capped at 128 runes", raw: ideographic, want: strings.Repeat("中", 128)},
 		{name: "internal spaces preserved", raw: "Alice  Bob", want: "Alice  Bob"},
 	}
@@ -95,7 +95,7 @@ func TestSenderLabelReceiptSelfConsistency(t *testing.T) {
 				Size: 1, Digest: strings.Repeat("ab", 32),
 				Started: time.Now().UTC().Format(time.RFC3339), Received: time.Now().UTC(),
 				TokenUntil: time.Now().Add(time.Hour).UTC(),
-				State: "pending", Stage: ".label-check.upload-1.part", Fingerprint: comparison,
+				State:      "pending", Stage: ".label-check.upload-1.part", Fingerprint: comparison,
 			}
 			if err := r.validate(m, r.ID); err != nil {
 				t.Fatalf("pending receipt with canonical label %q failed validation: %v", label, err)

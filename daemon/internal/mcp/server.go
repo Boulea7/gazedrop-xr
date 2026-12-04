@@ -8,8 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -82,7 +85,7 @@ func ToolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "gazedrop_send_file",
-			Description: "Establish an ephemeral X25519 Gaze-Lock session (if needed) and beam a local file or text/clipboard snippet to a LAN peer with SHA-256 verification.",
+			Description: "Create an explicit ephemeral X25519 Gaze-Lock session and beam a local file (streamed as multipart bytes) or text/clipboard snippet to a LAN peer with SHA-256 verification and receiver consent.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -265,7 +268,7 @@ func (s *Server) callTool(ctx context.Context, name string, args map[string]any)
 		return s.doDaemonJSON(ctx, http.MethodGet, "/api/v1/peers", nil)
 
 	case "gazedrop_send_file":
-		return s.doDaemonJSON(ctx, http.MethodPost, "/api/v1/beam/file", args)
+		return s.sendFileTool(ctx, args)
 
 	case "gazedrop_send_context":
 		return s.doDaemonJSON(ctx, http.MethodPost, "/api/v1/beam/capsule", args)
@@ -342,4 +345,132 @@ func (s *Server) doDaemonJSON(ctx context.Context, method, path string, payload 
 		return text, true
 	}
 	return text, false
+}
+
+// sendFileTool implements gazedrop_send_file against the T04 beam contract:
+// the MCP client is a local owner tool, so it first creates an explicit
+// Gaze-Lock session via the owner API, then uploads file bytes as multipart
+// (the daemon no longer accepts caller-named file_path over JSON and no longer
+// auto-handshakes inside beam/file).
+func (s *Server) sendFileTool(ctx context.Context, args map[string]any) (string, bool) {
+	peerID, _ := args["peer_id"].(string)
+	targetURL, _ := args["target_url"].(string)
+	filePath := strings.TrimSpace(asString(args["file_path"]))
+	textContent := strings.TrimSpace(asString(args["text_content"]))
+	filename := strings.TrimSpace(asString(args["filename"]))
+	requireConsent, _ := args["require_consent"].(bool)
+	if filePath == "" && textContent == "" {
+		return `{"error":"file_path or text_content is required"}`, true
+	}
+
+	lockText, lockErr := s.doDaemonJSON(ctx, http.MethodPost, "/api/v1/gaze/lock", map[string]any{
+		"peer_id":      peerID,
+		"target_url":   targetURL,
+		"auto_confirm": true,
+	})
+	if lockErr {
+		return lockText, true
+	}
+	var locked struct {
+		SessionID string `json:"session_id"`
+	}
+	if err := json.Unmarshal([]byte(lockText), &locked); err != nil || strings.TrimSpace(locked.SessionID) == "" {
+		return fmt.Sprintf(`{"error":"gaze/lock did not return a session: %s"}`, lockText), true
+	}
+
+	fields := map[string]string{
+		"peer_id":    peerID,
+		"target_url": targetURL,
+		"session_id": locked.SessionID,
+	}
+	if filename != "" {
+		fields["filename"] = filename
+	}
+	if requireConsent {
+		fields["require_consent"] = "true"
+	}
+
+	if filePath != "" {
+		return s.doDaemonMultipartFile(ctx, fields, filePath)
+	}
+	payload := map[string]any{
+		"peer_id":      peerID,
+		"target_url":   targetURL,
+		"session_id":   locked.SessionID,
+		"text_content": textContent,
+	}
+	if filename != "" {
+		payload["filename"] = filename
+	}
+	if requireConsent {
+		payload["require_consent"] = true
+	}
+	return s.doDaemonJSON(ctx, http.MethodPost, "/api/v1/beam/file", payload)
+}
+
+// doDaemonMultipartFile streams a local file as multipart/form-data to the
+// daemon beam endpoint without buffering the whole file in the MCP process.
+func (s *Server) doDaemonMultipartFile(ctx context.Context, fields map[string]string, filePath string) (string, bool) {
+	file, err := os.Open(filePath)
+	if err != nil {
+		return fmt.Sprintf(`{"error":%q}`, err.Error()), true
+	}
+	defer file.Close()
+
+	pr, pw := io.Pipe()
+	mw := multipart.NewWriter(pw)
+	go func() {
+		defer pw.Close()
+		for key, value := range fields {
+			if strings.TrimSpace(value) == "" {
+				continue
+			}
+			if err := mw.WriteField(key, value); err != nil {
+				_ = pw.CloseWithError(err)
+				return
+			}
+		}
+		part, err := mw.CreateFormFile("file", filepath.Base(filePath))
+		if err != nil {
+			_ = pw.CloseWithError(err)
+			return
+		}
+		if _, err := io.Copy(part, file); err != nil {
+			_ = pw.CloseWithError(err)
+			return
+		}
+		if err := mw.Close(); err != nil {
+			_ = pw.CloseWithError(err)
+		}
+	}()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.daemonURL+"/api/v1/beam/file", pr)
+	if err != nil {
+		return fmt.Sprintf(`{"error":%q}`, err.Error()), true
+	}
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	if s.controlToken != "" {
+		req.Header.Set("X-GazeDrop-Control-Token", s.controlToken)
+	}
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		return fmt.Sprintf(`{"error":"failed to reach gazedropd at %s: %v"}`, s.daemonURL, err), true
+	}
+	defer resp.Body.Close()
+	respBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	text := strings.TrimSpace(string(respBytes))
+	if text == "" {
+		text = "{}"
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return text, true
+	}
+	return text, false
+}
+
+func asString(v any) string {
+	if s, ok := v.(string); ok {
+		return s
+	}
+	return ""
 }

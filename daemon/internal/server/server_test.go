@@ -10,6 +10,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -93,17 +94,32 @@ func TestEndToEndPeerGazeLockFileAndCapsuleConsent(t *testing.T) {
 	}
 
 	// 2. Node A beams a real local file to Node B over the locked session.
-	srcFile := filepath.Join(t.TempDir(), "会议摘要 + 1.txt")
+	// T04: beam/file no longer accepts a caller-named server file_path; the
+	// owner CLI/Web upload the bytes as multipart/form-data with the explicit
+	// session established by gaze/lock above.
+	wantName := "会议摘要 + 1.txt"
 	wantBytes := []byte("Real PICO Space Pro Kiroshi capture payload 2026")
-	if err := os.WriteFile(srcFile, wantBytes, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	beamReq, _ := json.Marshal(map[string]any{
+	var beamBody bytes.Buffer
+	beamForm := multipart.NewWriter(&beamBody)
+	for name, value := range map[string]string{
 		"target_url": tsB.URL,
 		"session_id": sessA.SessionID,
-		"file_path":  srcFile,
-	})
-	resp, err = http.Post(tsA.URL+"/api/v1/beam/file", "application/json", bytes.NewReader(beamReq))
+	} {
+		if err := beamForm.WriteField(name, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	beamPart, err := beamForm.CreateFormFile("file", wantName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := beamPart.Write(wantBytes); err != nil {
+		t.Fatal(err)
+	}
+	if err := beamForm.Close(); err != nil {
+		t.Fatal(err)
+	}
+	resp, err = http.Post(tsA.URL+"/api/v1/beam/file", beamForm.FormDataContentType(), &beamBody)
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("beam file failed: err=%v status=%v", err, resp)
 	}
@@ -114,7 +130,7 @@ func TestEndToEndPeerGazeLockFileAndCapsuleConsent(t *testing.T) {
 		t.Fatalf("expected verified delivery awaiting approval, got %+v", sentRec)
 	}
 
-	savedFile := filepath.Join(downloadsB, "会议摘要 + 1.txt")
+	savedFile := filepath.Join(downloadsB, wantName)
 	if _, err := os.Stat(savedFile); !os.IsNotExist(err) {
 		t.Fatal("file saved before approval")
 	}

@@ -32,9 +32,9 @@ const (
 	// decision queries: those are authorized by the receipt HMAC and kept for
 	// transfer.receiptRetention (24h), so a slow owner decision past the
 	// pairing TTL remains observable to the original sender (G1/T02).
-	MaxTTLSeconds  = 900
-	NonceLen       = 16
-	X25519KeyLen   = 32
+	MaxTTLSeconds = 900
+	NonceLen      = 16
+	X25519KeyLen  = 32
 )
 
 // SigilPalette defines the 16 high-contrast geometric glyphs used for 4-symbol Cyber-Sigils.

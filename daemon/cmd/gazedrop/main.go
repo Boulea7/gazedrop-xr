@@ -8,10 +8,12 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -158,6 +160,64 @@ func doAPI(method, baseURL, path string, payload any) ([]byte, error) {
 	}
 	client := &http.Client{Timeout: 60 * time.Second}
 	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("cannot reach gazedropd at %s: %w", baseURL, err)
+	}
+	defer resp.Body.Close()
+	data, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("daemon returned %d: %s", resp.StatusCode, strings.TrimSpace(string(data)))
+	}
+	return data, nil
+}
+
+// doBeamFileMultipart streams a local file to the daemon's beam/file endpoint
+// as multipart/form-data. The daemon forwards the bytes to the paired peer and
+// only returns after the transfer reaches the consent gate, so no client
+// timeout is imposed here.
+func doBeamFileMultipart(baseURL string, fields map[string]string, filePath string) ([]byte, error) {
+	file, err := os.Open(filePath)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+
+	pr, pw := io.Pipe()
+	mw := multipart.NewWriter(pw)
+	go func() {
+		defer pw.Close()
+		for key, value := range fields {
+			if strings.TrimSpace(value) == "" {
+				continue
+			}
+			if err := mw.WriteField(key, value); err != nil {
+				_ = pw.CloseWithError(err)
+				return
+			}
+		}
+		part, err := mw.CreateFormFile("file", filepath.Base(filePath))
+		if err != nil {
+			_ = pw.CloseWithError(err)
+			return
+		}
+		if _, err := io.Copy(part, file); err != nil {
+			_ = pw.CloseWithError(err)
+			return
+		}
+		if err := mw.Close(); err != nil {
+			_ = pw.CloseWithError(err)
+		}
+	}()
+
+	req, err := http.NewRequest(http.MethodPost, strings.TrimRight(baseURL, "/")+"/api/v1/beam/file", pr)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	if tok := strings.TrimSpace(os.Getenv("GAZEDROP_CONTROL_TOKEN")); tok != "" {
+		req.Header.Set("X-GazeDrop-Control-Token", tok)
+	}
+	resp, err := (&http.Client{}).Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("cannot reach gazedropd at %s: %w", baseURL, err)
 	}
@@ -321,15 +381,41 @@ func runSend(args []string) error {
 	if filePath == "" && *text == "" {
 		return errors.New("provide a file path, --text, or --clipboard")
 	}
-	payload := map[string]any{
-		"peer_id":         *peerID,
-		"target_url":      *targetURL,
-		"file_path":       filePath,
-		"text_content":    *text,
-		"filename":        *filename,
-		"require_consent": *requireConsent,
+
+	// The beam endpoint no longer auto-pairs or accepts caller-named server
+	// paths. Establish the pairing through the explicit lock endpoint, then
+	// hand the session to beam/file.
+	lockRaw, err := doAPI(http.MethodPost, *daemonURL, "/api/v1/gaze/lock", map[string]any{
+		"peer_id":      *peerID,
+		"target_url":   *targetURL,
+		"auto_confirm": true,
+	})
+	if err != nil {
+		return fmt.Errorf("establish pairing before send: %w", err)
 	}
-	raw, err := doAPI(http.MethodPost, *daemonURL, "/api/v1/beam/file", payload)
+	var locked model.GazeSession
+	if err := json.Unmarshal(lockRaw, &locked); err != nil {
+		return err
+	}
+
+	var raw []byte
+	if filePath != "" {
+		raw, err = doBeamFileMultipart(*daemonURL, map[string]string{
+			"peer_id":    *peerID,
+			"target_url": *targetURL,
+			"session_id": locked.SessionID,
+			"filename":   *filename,
+		}, filePath)
+	} else {
+		raw, err = doAPI(http.MethodPost, *daemonURL, "/api/v1/beam/file", map[string]any{
+			"peer_id":         *peerID,
+			"target_url":      *targetURL,
+			"session_id":      locked.SessionID,
+			"text_content":    *text,
+			"filename":        *filename,
+			"require_consent": *requireConsent,
+		})
+	}
 	if err != nil {
 		return err
 	}
