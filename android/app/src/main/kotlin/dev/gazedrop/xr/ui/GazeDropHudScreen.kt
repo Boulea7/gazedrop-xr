@@ -211,7 +211,9 @@ private fun SendPane(state: GazeDropUiState, controller: GazeDropController, vie
                 verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 TransferReceiptCard(progress, locale, selectedPreview = preview, verified = verified,
                     onCheckReceipt = { controller.checkReceipt(progress.attemptId) },
-                    onRetrySend = { controller.retryOutgoing(progress.attemptId) })
+                    onRetrySend = { controller.retryOutgoing(progress.attemptId) },
+                    // T38: UI half of the T37 cancel seam (B zone).
+                    onCancelUpload = { controller.cancelActiveTransfer() })
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (progress.receiptEnd != null) {
                         FileAction(locale.text("查看传输记录", "View transfers"), viewHistory, primary = true, icon = R.drawable.gd_clock)
