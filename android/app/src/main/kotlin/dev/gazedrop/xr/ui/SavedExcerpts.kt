@@ -13,7 +13,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
 import dev.gazedrop.xr.model.AppLocale
 import dev.gazedrop.xr.state.GazeDropController
 import dev.gazedrop.xr.state.SavedExcerptEntry
@@ -54,22 +53,28 @@ internal fun SavedExcerpts(controller: GazeDropController, locale: AppLocale, cl
         SectionTitle(locale.text("已存摘录", "Saved excerpts"))
         FileAction(locale.text("返回收件箱", "Back to inbox"), close)
     }
+    // T30: each excerpt is a standard list row with a chevron and an inline
+    // expand area; only the open row composes its body and loads its text.
     for (entry in entries) key(entry.id) {
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            FileAction(entry.title, { selected = if (selected == entry.id) null else entry.id })
-            DetailText(date.format(Date(entry.modifiedAt)) + "  ·  " + formatByteSize(entry.size.toLong()))
-            if (selected == entry.id) {
-                var text by remember(entry.id) { mutableStateOf<String?>(null) }
-                var read by remember(entry.id) { mutableStateOf(false) }
-                LaunchedEffect(entry.id) {
-                    text = controller.savedExcerptText(entry.id)
-                    read = true
-                }
-                text?.let { full ->
-                    ExcerptBody(full)
-                    CopyExcerptButton(full, locale)
-                } ?: if (read) DetailText(locale.text("此摘录无法读取。", "This excerpt could not be read.")) else Unit
+        val expanded = selected == entry.id
+        val meta = date.format(Date(entry.modifiedAt)) + "  ·  " + formatByteSize(entry.size.toLong())
+        SavedExcerptRow(
+            entry = entry,
+            meta = meta,
+            expanded = expanded,
+            locale = locale,
+            onToggle = { selected = toggleSavedExcerptSelection(selected, entry.id) },
+        ) {
+            var text by remember(entry.id) { mutableStateOf<String?>(null) }
+            var read by remember(entry.id) { mutableStateOf(false) }
+            LaunchedEffect(entry.id) {
+                text = controller.savedExcerptText(entry.id)
+                read = true
             }
+            text?.let { full ->
+                ExcerptBody(full)
+                CopyExcerptButton(full, locale)
+            } ?: if (read) DetailText(locale.text("此摘录无法读取。", "This excerpt could not be read.")) else Unit
         }
     }
     when {

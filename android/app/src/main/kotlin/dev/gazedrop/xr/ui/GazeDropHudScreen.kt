@@ -39,6 +39,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -118,14 +120,20 @@ internal fun SharingWindow(
                     horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                     SharingTab.entries.forEach { item ->
                         val selected = item == tab
-                        val text = labels.getValue(item) + if (item == SharingTab.INBOX && count > 0) " ($count)" else ""
+                        val text = labels.getValue(item)
                         val tabSurface = if (selected) Modifier.glassSurface(CircleShape, lift = 2.dp) else Modifier.clip(CircleShape)
                         Box(Modifier.heightIn(min = 56.dp).then(tabSurface)
                             .selectable(selected = selected, role = Role.Tab, onClick = { tab = item }).padding(horizontal = 15.dp),
                             contentAlignment = Alignment.Center) {
-                            Text(text = text, color = if (selected) Colors.Ink else Colors.Secondary,
-                                fontSize = 16.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            // T30: inbox count is a circular badge with its own
+                            // localized semantics instead of an inline "(n)" suffix.
+                            Row(verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(text = text, color = if (selected) Colors.Ink else Colors.Secondary,
+                                    fontSize = 16.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                if (item == SharingTab.INBOX) CountBadge(count, locale)
+                            }
                         }
                     }
                 }
@@ -141,7 +149,16 @@ internal fun SharingWindow(
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(22.dp)) {
-                    Text(text = "GazeDrop", color = Colors.Ink, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
+                    // T47: header now carries the locked inbox-slot mark beside
+                    // the wordmark; the group exposes one stable brand name.
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.clearAndSetSemantics { contentDescription = "GazeDrop" },
+                    ) {
+                        HeaderBrandMark(locale)
+                        Text(text = "GazeDrop", color = Colors.Ink, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
+                    }
                     if (wide) Navigation()
                     Spacer(Modifier.weight(1f))
                     Tools()

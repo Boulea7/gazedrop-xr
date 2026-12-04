@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- T16 deterministic pairing-symbol tile; geometry and per-id color mirror web/src/PairingSymbols.tsx (T17) and the Go SigilPalette wire pool. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="32dp" android:height="32dp"
+    android:viewportWidth="32" android:viewportHeight="32">
+    <path android:pathData="M16,27.5 L4.5,5.5 L27.5,5.5 Z" android:fillColor="@android:color/transparent" android:strokeColor="#A05A2C" android:strokeWidth="2.4" android:strokeLineCap="round" android:strokeLineJoin="round" />
+</vector>

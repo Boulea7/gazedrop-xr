@@ -189,10 +189,18 @@ internal fun IncomingRequest(
 
 @Composable
 internal fun PairingCode(code: String, symbols: List<String>, names: List<String>, locale: AppLocale) {
+    // T16: deterministic vector tiles replace system-font glyph rendering so
+    // the four symbols are identical across headsets and the Web companion
+    // (T17). The semantics node still exposes the ordered localized names.
+    val tiles = PairingSymbolTiles.resolve(names, symbols)
     Row(Modifier.clearAndSetSemantics(pairingCodeSemantics(code, symbols, names, locale)),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
         DetailText(locale.text("配对码", "Pairing code"))
-        Text(text = code, color = Colors.Ink, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
+        if (tiles != null) {
+            PairingSymbolTileRow(tiles)
+        } else {
+            Text(text = code, color = Colors.Ink, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
+        }
     }
 }
 
