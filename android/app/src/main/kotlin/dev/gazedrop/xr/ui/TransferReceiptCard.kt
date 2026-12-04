@@ -42,6 +42,8 @@ import dev.gazedrop.xr.model.PickedLocalFile
 import dev.gazedrop.xr.model.ReceiptEnd
 import dev.gazedrop.xr.platform.loadPickedPreview
 import dev.gazedrop.xr.ui.theme.GazeDropPalette as Colors
+import dev.gazedrop.xr.ui.theme.GazeColorTokens
+import dev.gazedrop.xr.ui.theme.GazeDropTokens
 import dev.gazedrop.xr.ui.theme.glassSurface
 
 private val ReceiptEdge = Brush.linearGradient(
@@ -115,16 +117,20 @@ internal fun TransferReceiptCard(
     locale: AppLocale,
     modifier: Modifier = Modifier,
     selectedPreview: PickedLocalFile? = null,
+    verified: Boolean = false,
+    onCheckReceipt: (() -> Unit)? = null,
+    onRetrySend: (() -> Unit)? = null,
 ) {
     val uploading = progress.phase == DeliveryPhase.TRANSFERRING
     val written = progress.bytesSent?.takeIf { uploading && it >= 0 }
-    val fraction = transferFraction(written, progress.totalBytes)
+    val meter = receiptMeterPolicy(progress)
+    val fraction = if (meter.kind == ReceiptMeterKind.DETERMINATE) meter.fraction.toDouble() else null
     val peer = progress.peerName.ifBlank { locale.text("接收设备", "Receiving device") }
-    val statusColor = when (progress.phase) {
-        DeliveryPhase.SAVED -> Color(0xFF2F6757)
-        DeliveryPhase.FAILED, DeliveryPhase.DECLINED -> Colors.Error
-        else -> Colors.Ink
-    }
+    // T18: phase-driven tone + icon so waiting/declined/unknown never look like
+    // a completed green check; the meter is gated by the same policy.
+    val statusTone = receiptStatusTone(progress.phase)
+    val statusColor = statusTone.color()
+    val statusIconRes = receiptStatusIconRes(receiptStatusIconKind(progress.phase))
 
     Column(modifier.fillMaxWidth().glassSurface(RoundedCornerShape(22.dp), edge = ReceiptEdge, lift = 3.dp)
         .padding(horizontal = 24.dp, vertical = 22.dp), verticalArrangement = Arrangement.spacedBy(22.dp)) {
@@ -138,25 +144,18 @@ internal fun TransferReceiptCard(
             }
         }
         Column(Modifier.heightIn(min = 72.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (progress.deliveryAcknowledged) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val receiptInk = Color(0xFF365E54)
-                    Glyph(R.drawable.gd_check_circle, 17.dp, receiptInk)
-                    Text(locale.text("已送达", "Delivered"), color = receiptInk, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                    Box(Modifier.weight(1f).height(1.dp)
-                        .background(Brush.horizontalGradient(listOf(Color(0x5585A69B), Color.Transparent))))
-                }
-            }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (statusIconRes != 0) {
+                    Glyph(statusIconRes, 25.dp, statusColor)
+                }
                 Text(progress.cardTitle(locale), modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
                     color = statusColor, fontSize = 27.sp, fontWeight = FontWeight.SemiBold)
                 if (fraction != null) {
                     Text("${(fraction * 100).toInt()}%", color = Colors.Accent, fontSize = 22.sp, fontWeight = FontWeight.Medium)
                 }
             }
-            if (fraction != null) TransferMeter(fraction.toFloat())
+            if (meter.kind == ReceiptMeterKind.DETERMINATE) TransferMeter(meter.fraction)
             if (written != null) {
                 val amount = if (progress.totalBytes != null) "${formatByteSize(written)} / ${formatByteSize(progress.totalBytes)}"
                     else locale.text("已发送 ${formatByteSize(written)}", "${formatByteSize(written)} sent")
@@ -169,6 +168,53 @@ internal fun TransferReceiptCard(
                 if (detail != null) DetailText(detail)
             }
         }
+        ReceiptCardActionRow(progress, locale, verified, onCheckReceipt, onRetrySend)
+    }
+}
+
+/** Actions rendered inside the receipt card itself (T20), not in the outer action FlowRow. */
+internal enum class ReceiptCardAction { CHECK_RECEIPT, RETRY_SEND }
+
+internal fun receiptCardActions(progress: OutgoingDelivery, verified: Boolean): Set<ReceiptCardAction> = buildSet {
+    if (progress.canCheckReceipt || progress.isCheckingReceipt) add(ReceiptCardAction.CHECK_RECEIPT)
+    if (progress.canRetry && verified && progress.failure != DeliveryFailure.FILE_TOO_LARGE) {
+        add(ReceiptCardAction.RETRY_SEND)
+    }
+}
+
+@Composable
+private fun ReceiptCardActionRow(
+    progress: OutgoingDelivery,
+    locale: AppLocale,
+    verified: Boolean,
+    onCheckReceipt: (() -> Unit)?,
+    onRetrySend: (() -> Unit)?,
+) {
+    val actions = receiptCardActions(progress, verified)
+    val showCheck = ReceiptCardAction.CHECK_RECEIPT in actions && onCheckReceipt != null
+    val showRetry = ReceiptCardAction.RETRY_SEND in actions && onRetrySend != null
+    if (!showCheck && !showRetry) return
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(GazeDropTokens.ActionSpacing)) {
+        if (showCheck) {
+            val checking = progress.isCheckingReceipt
+            FileAction(
+                label = if (checking) locale.text("正在查询…", "Checking…")
+                else locale.text("查询回执", "Check receipt"),
+                onClick = onCheckReceipt!!,
+                enabled = !checking,
+                icon = R.drawable.gd_refresh_cw,
+                modifier = Modifier.weight(1f),
+            )
+        }
+        if (showRetry) {
+            FileAction(
+                label = locale.text("重试发送", "Retry sending"),
+                onClick = onRetrySend!!,
+                primary = true,
+                icon = R.drawable.gd_upload_cloud,
+                modifier = Modifier.weight(1f),
+            )
+        }
     }
 }
 
@@ -179,9 +225,9 @@ private fun transferFraction(bytes: Long?, total: Long?): Double? =
 @Composable
 private fun TransferMeter(fraction: Float) {
     val track = RoundedCornerShape(5.dp)
-    Box(Modifier.fillMaxWidth().height(7.dp).clip(track).background(Color(0xFFDCE5EB)).progressSemantics(fraction)) {
+    Box(Modifier.fillMaxWidth().height(7.dp).clip(track).background(Colors.MeterTrack).progressSemantics(fraction)) {
         if (fraction > 0f) Box(Modifier.fillMaxWidth(fraction).height(7.dp).clip(track)
-            .background(Brush.verticalGradient(listOf(Color(0xFF638BA5), Colors.Accent))))
+            .background(Brush.verticalGradient(listOf(GazeColorTokens.ProgressStart, Colors.Accent))))
     }
 }
 
