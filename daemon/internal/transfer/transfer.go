@@ -49,6 +49,13 @@ type Options struct {
 
 type byteRange struct{ start, end int64 }
 
+// streamReadCloser adapts a seekable stream that also owns a Close method to
+// the io.ReadCloser expected by SendFile's upload pipeline.
+type streamReadCloser struct {
+	io.ReadSeeker
+	io.Closer
+}
+
 type chunkSession struct {
 	mu             sync.Mutex
 	received       []byteRange
@@ -138,7 +145,16 @@ type SendParams struct {
 	MimeType     string
 	Kind         string
 	Content      []byte
+	// Stream supplies a seekable payload (for example an uploaded multipart
+	// file) that is hashed once and rewound before streaming. When non-nil it
+	// takes precedence over FilePath and Content. StreamSize is the known
+	// byte count; zero falls back to the number of bytes hashed.
+	Stream     io.ReadSeeker
+	StreamSize int64
 }
+
+// MaxBytes reports the largest accepted transfer payload.
+func (m *Manager) MaxBytes() int64 { return m.opts.MaxBytes }
 
 var transferIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
@@ -529,11 +545,7 @@ func (m *Manager) finalizeToDownloads(rec model.TransferRecord, stagingPath stri
 	}
 
 	if m.opts.Notifier != nil {
-		m.opts.Notifier.Notify(
-			"GazeDrop XR",
-			fmt.Sprintf("Beamed from %s", rec.PeerName),
-			fmt.Sprintf("%s (%s) saved to GazeDrop", filepath.Base(destPath), humanBytes(rec.TotalBytes)),
-		)
+		m.opts.Notifier.NotifyFileSaved(rec.PeerName, rec.TotalBytes)
 	}
 	return rec, nil
 }
@@ -559,7 +571,31 @@ func (m *Manager) SendFile(ctx context.Context, params SendParams) (model.Transf
 	)
 
 	kind := normalizeKind(params.Kind)
-	if params.FilePath != "" {
+	switch {
+	case params.Stream != nil:
+		if params.StreamSize > m.opts.MaxBytes {
+			return model.TransferRecord{}, fmt.Errorf("file exceeds max transfer limit (%d bytes)", m.opts.MaxBytes)
+		}
+		hasher := sha256.New()
+		hashed, err := io.Copy(hasher, params.Stream)
+		if err != nil {
+			return model.TransferRecord{}, fmt.Errorf("hash stream: %w", err)
+		}
+		if _, err := params.Stream.Seek(0, io.SeekStart); err != nil {
+			return model.TransferRecord{}, fmt.Errorf("rewind stream: %w", err)
+		}
+		shaHex = hex.EncodeToString(hasher.Sum(nil))
+		totalBytes = params.StreamSize
+		if totalBytes <= 0 {
+			totalBytes = hashed
+		}
+		filename = params.Filename
+		if closer, ok := params.Stream.(io.Closer); ok {
+			bodyReader = &streamReadCloser{ReadSeeker: params.Stream, Closer: closer}
+		} else {
+			bodyReader = io.NopCloser(params.Stream)
+		}
+	case params.FilePath != "":
 		info, err := os.Stat(params.FilePath)
 		if err != nil {
 			return model.TransferRecord{}, fmt.Errorf("stat file: %w", err)
@@ -585,7 +621,7 @@ func (m *Manager) SendFile(ctx context.Context, params SendParams) (model.Transf
 			return model.TransferRecord{}, err
 		}
 		bodyReader = f
-	} else {
+	default:
 		sum := sha256.Sum256(params.Content)
 		shaHex = hex.EncodeToString(sum[:])
 		totalBytes = int64(len(params.Content))
@@ -935,17 +971,4 @@ func newTransferID() string {
 	b := make([]byte, 8)
 	_, _ = rand.Read(b)
 	return "tx-" + hex.EncodeToString(b)
-}
-
-func humanBytes(n int64) string {
-	switch {
-	case n >= 1<<30:
-		return fmt.Sprintf("%.1f GB", float64(n)/float64(1<<30))
-	case n >= 1<<20:
-		return fmt.Sprintf("%.1f MB", float64(n)/float64(1<<20))
-	case n >= 1<<10:
-		return fmt.Sprintf("%.1f KB", float64(n)/float64(1<<10))
-	default:
-		return fmt.Sprintf("%d B", n)
-	}
 }
