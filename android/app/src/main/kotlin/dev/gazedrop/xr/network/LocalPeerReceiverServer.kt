@@ -76,6 +76,11 @@ class LocalPeerReceiverServer internal constructor(
     private val staging = IncomingFileStaging(stagingDirectory)
     private val pendingFiles = ConcurrentHashMap<String, PendingFile>()
     private val receipts = ConcurrentHashMap<String, TransferRecord>()
+    // G1/T03: a receiver may approve long after the pairing TTL (max 1h) lapses. The file
+    // receipt and the sender's token digest therefore outlive the session for a fixed 24h
+    // decision window, so the slow decision stays queryable and authenticated.
+    private data class ReceiptRetention(val tokenDigest: String, val retainUntil: Instant)
+    private val receiptRetention = ConcurrentHashMap<String, ReceiptRetention>()
     private data class ExcerptKey(val sessionId: String, val capsuleId: String)
     private data class ExcerptReceipt(
         val itemId: String, val senderTokenHash: String?, val retainUntil: Instant, val status: String = "pending_approval",
@@ -224,11 +229,20 @@ class LocalPeerReceiverServer internal constructor(
 
                 method == "GET" && path.startsWith("/api/v1/transfers/") && path.endsWith("/receipt") -> {
                     val itemId = path.removePrefix("/api/v1/transfers/").removeSuffix("/receipt")
-                    val session = authenticatedSession(headers["x-gazedrop-session"].orEmpty(), headers)
-                        ?: return writeJsonResponse(output, 403, """{"error":"invalid_session_token"}""")
-                    val receipt = receipts[itemId]?.takeIf { it.sessionId == session.sessionId }
-                        ?: return writeJsonResponse(output, 404, """{"error":"receipt_not_found"}""")
-                    writeReceipt(output, receipt)
+                    val sessionId = headers["x-gazedrop-session"].orEmpty()
+                    val session = authenticatedSession(sessionId, headers)
+                    when {
+                        session != null -> {
+                            val receipt = receipts[itemId]?.takeIf { it.sessionId == session.sessionId }
+                                ?: return writeJsonResponse(output, 404, """{"error":"receipt_not_found"}""")
+                            writeReceipt(output, receipt)
+                        }
+                        // Pairing TTL expired but the 24h decision window is open: the sender
+                        // still proves possession of the session token via its retained digest.
+                        authorizeRetainedReceipt(itemId, sessionId, headers) ->
+                            writeReceipt(output, checkNotNull(receipts[itemId]))
+                        else -> writeJsonResponse(output, 403, """{"error":"invalid_session_token"}""")
+                    }
                 }
 
                 method == "POST" && path == "/api/v1/transfers/upload" -> {
@@ -389,7 +403,7 @@ class LocalPeerReceiverServer internal constructor(
         writeExcerptReceipt(output, key, receipt, 202)
     }
 
-    private fun tokenDigest(session: GazeSession): String = X25519CyberSigil.sha256Hex(session.sessionToken.toByteArray(Charsets.UTF_8))
+    private fun tokenDigest(session: GazeSession): String = tokenDigest(session.sessionToken)
 
     private fun writeExcerptReceipt(output: OutputStream, key: ExcerptKey, receipt: ExcerptReceipt, code: Int) {
         val body = buildJsonObject {
@@ -484,6 +498,10 @@ class LocalPeerReceiverServer internal constructor(
         )
         pendingFiles[itemId] = PendingFile(stagedFile, transfer)
         receipts[itemId] = transfer
+        receiptRetention[itemId] = ReceiptRetention(
+            tokenDigest = tokenDigest(session),
+            retainUntil = clock().plusSeconds(RECEIPT_RETENTION_SECONDS),
+        )
         onIncomingConsentItem(item)
         writeReceipt(output, transfer)
     }
@@ -508,12 +526,43 @@ class LocalPeerReceiverServer internal constructor(
         Instant.parse(session.expiresAt).isAfter(clock())
 
     private fun pruneExpiredSessions() {
+        val now = clock()
         sessions.forEach { (id, active) ->
             if (!isCurrent(active.session)) sessions.remove(id, active)
         }
-        receipts.entries.removeIf { !sessions.containsKey(it.value.sessionId) }
+        // G1/T03: receipt lifetime is independent of the pairing TTL. Only the 24h retention
+        // window removes file receipts; an expired session must not delete pending/decided receipts.
+        receipts.entries.removeIf { (id, _) ->
+            val retention = receiptRetention[id]
+            retention == null || !retention.retainUntil.isAfter(now)
+        }
+        receiptRetention.entries.removeIf { !it.value.retainUntil.isAfter(now) }
         synchronized(excerptReceipts) { pruneExcerptReceipts() }
     }
+
+    /**
+     * Authenticates a receipt query after the pairing session has expired. The retained value is
+     * only the SHA-256 digest of the session token (same material as excerpt receipts), and the
+     * check is constant-time. The receipt must belong to the session id carried in the header.
+     */
+    private fun authorizeRetainedReceipt(itemId: String, sessionId: String, headers: Map<String, String>): Boolean {
+        if (sessionId.isBlank()) return false
+        val retention = receiptRetention[itemId] ?: return false
+        if (!retention.retainUntil.isAfter(clock())) return false
+        val record = receipts[itemId] ?: return false
+        if (record.sessionId != sessionId) return false
+        val token = bearerToken(headers) ?: return false
+        return constantTimeEquals(retention.tokenDigest, tokenDigest(token))
+    }
+
+    private fun bearerToken(headers: Map<String, String>): String? {
+        val auth = headers["authorization"].orEmpty().trim()
+        if (!auth.startsWith("Bearer ", ignoreCase = true)) return null
+        return auth.substring(7).trim().takeIf { it.isNotEmpty() }
+    }
+
+    private fun tokenDigest(token: String): String =
+        X25519CyberSigil.sha256Hex(token.toByteArray(Charsets.UTF_8))
 
     // Holds only receipt metadata. User-approved private files have an independent lifetime.
     private fun pruneExcerptReceipts() {
@@ -536,10 +585,8 @@ class LocalPeerReceiverServer internal constructor(
 
         if (!isCurrent(active.session)) return null
 
-        val auth = headers["authorization"].orEmpty().trim()
-        if (!auth.startsWith("Bearer ", ignoreCase = true)) return null
-        val token = auth.substring(7).trim()
-        if (token.isEmpty() || active.session.sessionToken.isBlank()) return null
+        val token = bearerToken(headers) ?: return null
+        if (active.session.sessionToken.isBlank()) return null
         if (!constantTimeEquals(active.session.sessionToken, token)) return null
 
         return active.session
@@ -600,6 +647,11 @@ class LocalPeerReceiverServer internal constructor(
         output.write(header.toByteArray(Charsets.US_ASCII))
         output.write(bytes)
         output.flush()
+    }
+
+    companion object {
+        /** How long a file receipt stays queryable after upload, independent of pairing TTL (G1/T03). */
+        internal const val RECEIPT_RETENTION_SECONDS: Long = 24L * 60 * 60
     }
 }
 
