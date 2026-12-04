@@ -84,3 +84,41 @@ uv run --no-project scripts/test_icon.py
 ```
 
 release 链复现按 CI `android-release` 作业：临时目录 `keytool` 生成一次性 keystore，导出 `GAZEDROP_KEYSTORE_PATH/PASSWORD/KEY_ALIAS/KEY_PASSWORD` 后在 `android/` 运行 `./gradlew releaseSigningStatus assembleRelease --no-daemon --offline --max-workers=2`，再执行 `scripts/verify-release-signature.sh app/build/outputs/apk/release/app-release.apk --require-non-debug`。
+
+## 8. 最终刷新（第 2 次 T48 刷新，2026-12-04 21:02 全绿）
+
+第 1 轮认证 head `efefa00`/归档 `3b92ecf` 冻结后，A/C 分区第 2 轮收尾提交落地；本次集成按本记录第 5 节建议执行最后一次刷新，并完成契约实现、截图与 PR 说明。
+
+### 8.1 增量合流（仍 0 冲突）
+
+- `5df3f06` `merge zone A`：纳入 A 头 `91f1374`（T38 传输中卡内停止按钮 + `UploadStopActionPolicyTest` 3 例，接线 B-T37 `cancelActiveTransfer()`），并带入已跟踪契约 `docs/iterate/contracts/A-T38.md`。
+- `534e2a9` `merge zone C`：纳入 C 头 `5368eb8`（T43 Bundle v2 全部 Go/MCP/CLI/relay 实现与测试，27 文件约 4.8k 行），带入 `C-T43.md`。
+- B/D/F 分支头（`36f1de5`/`a7d02ce`/`2046dd6`）在此前合并中已是 HEAD 祖先，`git merge --no-ff` 均报告 Already up to date；五个分区头现在全部是集成分支祖先（`merge-base --is-ancestor` 逐一验证）。
+- D 区 `docs/iterate/contracts/D-T17.md`、`D-T25.md` 在 D worktree 未跟踪、未随合并进入，已由 `c3c6fb5` 归档到集成分支 `docs/iterate/contracts/`；至此 12 份分区契约齐全。
+
+### 8.2 契约实现提交（一个契约一个提交）
+
+| 提交 | 契约 | 落地 |
+|---|---|---|
+| `2513129` | C-T42 | Web/Android 拒绝原因默认改语言中性空串；Web fetch 契约测试 + Android `RejectReasonContractTest`（环回原始 Socket HTTP，2 例） |
+| `5924b54` | C-T43 | Web `BundleRequest.tsx` Bundle v2 收件卡（manifest 摘要/脱敏 chips/文件/预览/四码/决定）、Bundle 类型与 pack/sessions/beam 客户端面、`bundleInbox.test.tsx` 3 例 |
+| `822eab7` | A-T06 | `scripts/tests/test_cross_end_name_contract.py`（3 例）锁三端名称同构 |
+| `ceeb0d2` | A-T16/D-T17 | `scripts/tests/test_cross_end_sigil_contract.py`（5 例）三端 16 符号 id/glyph/色/矢量与黄金向量守护 |
+| `8601d45` | C-T04 | `gazedrop-up.sh` control-token 透传注释 + `test_c_t04_control_contract.py`（3 例） |
+| `d85a9af` | F-T08 | `test_f_t08_keystore_ignore.py`（3 例）锁 `.gitignore` 规则与 `git check-ignore` 行为 |
+
+C-T04 的 `docs/PROTOCOL.md`/`skills/gazedrop/SKILL.md` 同步、C-T43 契约中 E 区文档项、A-T06/T05 改名均属 E 区或待 U1，本轮未越界；C-T43 的 Android Bundle 收件（T49，P2）与 Web pack/beam 向导 UI 列为后续波次。
+
+### 8.3 最终门禁计数（head 含上述契约提交；`run-all-checks.sh --keep-going` 退出 0，2026-12-04T13:02:15Z）
+
+- Python 脚本测试：**Ran 43 tests … OK**（第 1 轮 29 + 本轮 14 个新契约用例）；零泄漏审计 **333 files scanned, 0 leaks**。
+- Go：`go vet` 无输出；`go test -race -count=1 ./...` **10 个包全部 ok**（新增 `internal/contextbundle`）；`-json` 计数 **259 个测试/子测试用例、126 个顶层 Test 函数、0 失败**。
+- Web：typecheck 通过；vitest **9 文件 / 81 用例全过**（第 1 轮 8 文件/77 + Bundle 3 + client 1）；`npm run build` 成功。
+- Android：`releaseSigningStatus` BUILD SUCCESSFUL（debug 回退）；`testDebugUnitTest lintDebug assembleDebug` BUILD SUCCESSFUL，JUnit 汇总 **38 测试类 / 133 tests / 0 failures / 0 errors / 0 skipped**（第 1 轮认证口径 36 类/128 + T38 3 + C-T42 2）；`scripts/test_icon.py` **Ran 3 tests … OK**。
+- 本轮新增提交不触及签名链、CI 工作流与 Go 生产代码；第 1 轮的 ephemeral keystore release 链、四目标交叉编译、16KB 对齐证据继续有效。
+
+### 8.4 截图与 PR 说明
+
+- 最新夹具截图 6 张在 `docs/iterate/shots/`（`01-send-home-zh-1280`、`02-inbox-zh-1280`、`03-inbox-en-1280`、`04-inbox-zh-390`、`05-pairing-symbols-zh-1280`、`06-symbol-pool-16-1280`），由无头 Chromium CDP 驱动真实 Vite/React 应用、API 与 WebSocket 桩为合成夹具生成，无真实账号数据；生成脚本在 `/tmp/gazedrop-shots/capture.mjs`（仓库外），临时符号池 harness 已删除。
+- 中英双语 PR 说明：`docs/iterate/PR_DESCRIPTION.zh-en.md`，含做了什么、用户诉求映射、最终计数、截图清单、已知限制与真机待验、风险与复现命令；T44 授权后可直接作为 PR #1 正文底稿。
+- 看板仓 `pico-space-pro-kit-claude/docs/iterate/` 的 T48 记录副本停留在第 1 轮提交 `298d798`；按本轮「只在 gazedrop integrate worktree 工作」的约束，第 8 节与 PR 说明的看板仓同步留给编排/用户环节。
