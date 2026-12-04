@@ -5,6 +5,7 @@ import { InboxRequest, SavedExcerpt } from './InboxRequest'
 import { excerptText, isTextExcerpt, matchesExcerptReceipt } from './textExcerpt'
 import { DeliveryReceipt, phaseLabel, TransferProgress } from './TransferProgress'
 import { PairingCode, pairingText } from './PairingCode'
+import { BrandMark } from './BrandMark'
 import { hasDeliveryReceipt, receiptAccessEnded, recordPhase, sameReceipt, verified, visiblePhase, type TransferPhase } from './transferState'
 import { GazeDropDaemonClient } from './api/client'
 import { COPY, detectDefaultLocale, saveLocale, type CopyKey, type Locale } from './i18n'
@@ -266,7 +267,7 @@ export function App({ client = localClient }: { client?: GazeDropDaemonClient })
     <div className="app">
       <header className="topbar">
         <div className="top-inner">
-          <div className="brand"><img src="/favicon.svg?v=2" width="30" height="30" alt="" /><span>GazeDrop</span></div>
+          <BrandMark />
           <nav className="tabs" aria-label={c.navigation}>
             {(['send', 'inbox', 'activity'] as const).map((name) => (
               <button key={name} type="button" aria-current={tab === name ? 'page' : undefined} onClick={() => {
