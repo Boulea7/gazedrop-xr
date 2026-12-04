@@ -42,6 +42,7 @@ import dev.gazedrop.xr.model.PickedLocalFile
 import dev.gazedrop.xr.model.ReceiptEnd
 import dev.gazedrop.xr.platform.loadPickedPreview
 import dev.gazedrop.xr.ui.theme.GazeDropPalette as Colors
+import dev.gazedrop.xr.ui.theme.GazeDropTokens
 import dev.gazedrop.xr.ui.theme.glassSurface
 
 private val ReceiptEdge = Brush.linearGradient(
@@ -115,6 +116,9 @@ internal fun TransferReceiptCard(
     locale: AppLocale,
     modifier: Modifier = Modifier,
     selectedPreview: PickedLocalFile? = null,
+    verified: Boolean = false,
+    onCheckReceipt: (() -> Unit)? = null,
+    onRetrySend: (() -> Unit)? = null,
 ) {
     val uploading = progress.phase == DeliveryPhase.TRANSFERRING
     val written = progress.bytesSent?.takeIf { uploading && it >= 0 }
@@ -168,6 +172,53 @@ internal fun TransferReceiptCard(
                 }
                 if (detail != null) DetailText(detail)
             }
+        }
+        ReceiptCardActionRow(progress, locale, verified, onCheckReceipt, onRetrySend)
+    }
+}
+
+/** Actions rendered inside the receipt card itself (T20), not in the outer action FlowRow. */
+internal enum class ReceiptCardAction { CHECK_RECEIPT, RETRY_SEND }
+
+internal fun receiptCardActions(progress: OutgoingDelivery, verified: Boolean): Set<ReceiptCardAction> = buildSet {
+    if (progress.canCheckReceipt || progress.isCheckingReceipt) add(ReceiptCardAction.CHECK_RECEIPT)
+    if (progress.canRetry && verified && progress.failure != DeliveryFailure.FILE_TOO_LARGE) {
+        add(ReceiptCardAction.RETRY_SEND)
+    }
+}
+
+@Composable
+private fun ReceiptCardActionRow(
+    progress: OutgoingDelivery,
+    locale: AppLocale,
+    verified: Boolean,
+    onCheckReceipt: (() -> Unit)?,
+    onRetrySend: (() -> Unit)?,
+) {
+    val actions = receiptCardActions(progress, verified)
+    val showCheck = ReceiptCardAction.CHECK_RECEIPT in actions && onCheckReceipt != null
+    val showRetry = ReceiptCardAction.RETRY_SEND in actions && onRetrySend != null
+    if (!showCheck && !showRetry) return
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(GazeDropTokens.ActionSpacing)) {
+        if (showCheck) {
+            val checking = progress.isCheckingReceipt
+            FileAction(
+                label = if (checking) locale.text("正在查询…", "Checking…")
+                else locale.text("查询回执", "Check receipt"),
+                onClick = onCheckReceipt!!,
+                enabled = !checking,
+                icon = R.drawable.gd_refresh_cw,
+                modifier = Modifier.weight(1f),
+            )
+        }
+        if (showRetry) {
+            FileAction(
+                label = locale.text("重试发送", "Retry sending"),
+                onClick = onRetrySend!!,
+                primary = true,
+                icon = R.drawable.gd_upload_cloud,
+                modifier = Modifier.weight(1f),
+            )
         }
     }
 }

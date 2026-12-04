@@ -191,17 +191,18 @@ private fun SendPane(state: GazeDropUiState, controller: GazeDropController, vie
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
             Column(Modifier.widthIn(max = 704.dp).fillMaxWidth().padding(vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                TransferReceiptCard(progress, locale, selectedPreview = preview)
+                TransferReceiptCard(progress, locale, selectedPreview = preview, verified = verified,
+                    onCheckReceipt = { controller.checkReceipt(progress.attemptId) },
+                    onRetrySend = { controller.retryOutgoing(progress.attemptId) })
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (progress.receiptEnd != null) {
                         FileAction(locale.text("查看传输记录", "View transfers"), viewHistory, primary = true, icon = R.drawable.gd_clock)
                         FileAction(locale.text("准备下一份", "New transfer"), controller::returnToFileDraft)
                         return@FlowRow
                     }
-                    if (progress.canCheckReceipt || progress.isCheckingReceipt) ReceiptCheckAction(progress, locale, controller::checkReceipt)
-                    if (progress.canRetry && verified && progress.failure != DeliveryFailure.FILE_TOO_LARGE) {
-                        FileAction(locale.text("重试发送", "Retry sending"), { controller.retryOutgoing(progress.attemptId) })
-                    } else if (progress.isExcerpt && progress.phase == DeliveryPhase.FAILED) {
+                    // T20: 重试发送 / 查询回执 now live inside the receipt card;
+                    // the outer row keeps draft/recipient and next-file actions.
+                    if (progress.isExcerpt && progress.phase == DeliveryPhase.FAILED) {
                         FileAction(locale.text("返回摘录草稿", "Return to excerpt"), controller::returnToFileDraft)
                     } else if (progress.phase == DeliveryPhase.FAILED && state.pickedFile != null &&
                         progress.failure != DeliveryFailure.FILE_TOO_LARGE && progress.failure != DeliveryFailure.FILE_UNREADABLE) {
