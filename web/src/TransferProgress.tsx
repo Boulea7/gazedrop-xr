@@ -1,5 +1,6 @@
 import { Check, CircleAlert, Clock3, X } from 'lucide-react'
-import { FileGlyph, FilePreview, formatFileSize } from './FileDrop'
+import { FileGlyph, FilePreview } from './FileDrop'
+import { formatFileSize } from './format'
 import { COPY, type CopyKey, type Locale } from './i18n'
 import type { TransferPhase } from './transferState'
 

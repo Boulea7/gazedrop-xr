@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { ChevronLeft, Glasses, Monitor, TabletSmartphone } from 'lucide-react'
-import { FileDrop, FileGlyph, formatFileSize } from './FileDrop'
+import { FileDrop, FileGlyph } from './FileDrop'
+import { formatFileSize } from './format'
 import { InboxRequest, SavedExcerpt } from './InboxRequest'
 import { excerptText, isTextExcerpt, matchesExcerptReceipt } from './textExcerpt'
 import { DeliveryReceipt, phaseLabel, TransferProgress } from './TransferProgress'

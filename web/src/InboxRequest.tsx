@@ -1,5 +1,6 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react'
-import { FileGlyph, formatFileSize } from './FileDrop'
+import { FileGlyph } from './FileDrop'
+import { formatFileSize } from './format'
 import { COPY, type Locale } from './i18n'
 import { PairingCode, pairingText } from './PairingCode'
 import type { InboxItem } from './protocol/types'
