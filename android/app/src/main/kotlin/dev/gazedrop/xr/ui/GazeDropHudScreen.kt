@@ -275,9 +275,11 @@ private fun SendPane(state: GazeDropUiState, controller: GazeDropController, vie
                 } else {
                     PairingCode(session.sigil, session.sigilSymbols, session.sigilNames, locale)
                     DetailText(locale.text("请与对方核对这组符号。", "Check these symbols on the other device."))
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        FileAction(locale.text("取消", "Cancel"), controller::releaseLockForSelected)
-                        FileAction(locale.text("配对码一致", "Codes match"), { controller.confirmPairing(session.sessionId) }, primary = true)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(GazeDropTokens.ActionSpacing)) {
+                        FileAction(locale.text("取消", "Cancel"), controller::releaseLockForSelected,
+                            modifier = Modifier.weight(1f))
+                        FileAction(locale.text("配对码一致", "Codes match"), { controller.confirmPairing(session.sessionId) },
+                            primary = true, modifier = Modifier.weight(1f))
                     }
                 }
             }

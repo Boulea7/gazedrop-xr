@@ -12,9 +12,13 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 object GazeDropTokens {
-    val MinHitTarget = 56.dp
+    // T27: eye/hand targets must stay within the 60-64dp comfortable hit range.
+    val MinHitTarget = 64.dp
     val InnerRadius = 16.dp
     val OuterRadius = 22.dp
+    // T27: spacing between consent/decision actions so gaze or pinch cannot
+    // trigger the neighbouring button by accident (>= 20dp).
+    val ActionSpacing = 20.dp
 }
 
 object GazeDropPalette {

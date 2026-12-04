@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -39,6 +40,22 @@ import java.util.Locale
 
 internal fun AppLocale.text(zh: String, en: String) = if (this == AppLocale.ZH_CN) zh else en
 
+/** Visual emphasis of a [FileAction]; kept pure so hit-target/contrast policy is JVM-testable (T27). */
+internal enum class ActionTone { DISABLED, PRIMARY, SECONDARY }
+
+internal fun fileActionTone(enabled: Boolean, primary: Boolean): ActionTone = when {
+    !enabled -> ActionTone.DISABLED
+    primary -> ActionTone.PRIMARY
+    else -> ActionTone.SECONDARY
+}
+
+/**
+ * Gaze focus (Spatial focus drives the eye cursor) and pointer hover both get
+ * the accent edge so the wearer can see which action the gaze is on (T27).
+ */
+internal fun fileActionHighlighted(enabled: Boolean, focused: Boolean, hovered: Boolean): Boolean =
+    enabled && (focused || hovered)
+
 @Composable
 internal fun FileAction(
     label: String,
@@ -49,21 +66,24 @@ internal fun FileAction(
     icon: Int? = null,
 ) {
     val shape = RoundedCornerShape(28.dp)
-    val ink = when {
-        !enabled -> Colors.Secondary
-        primary -> Color.White
-        else -> Colors.Ink
+    val tone = fileActionTone(enabled, primary)
+    val ink = when (tone) {
+        ActionTone.DISABLED -> Colors.Secondary
+        ActionTone.PRIMARY -> Color.White
+        ActionTone.SECONDARY -> Colors.Ink
     }
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
+    val hovered by interaction.collectIsHoveredAsState()
     val pressed by interaction.collectIsPressedAsState()
+    val highlighted = fileActionHighlighted(enabled, focused, hovered)
     val fill = when {
         !enabled || pressed && !primary -> Colors.Well
         primary -> Colors.PrimaryGlass
         else -> Colors.Glass
     }
     val edge = when {
-        focused && enabled -> Brush.linearGradient(listOf(Colors.Accent, Colors.Accent))
+        highlighted -> Brush.linearGradient(listOf(Colors.Accent, Colors.Accent))
         enabled && primary -> Colors.PrimaryEdge
         else -> Colors.GlassEdge
     }
@@ -123,10 +143,14 @@ internal fun IncomingRequest(
             PairingCode(item.sigil, item.sigilSymbols, item.sigilNames, locale)
         }
         DetailText(locale.text("请先与发送方核对配对码。", "Check the pairing code with the sender."))
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            FileAction(locale.text("拒绝", "Decline"), onReject, enabled = !busy)
+        // T27: >=20dp gap and equal-width 64dp-min targets keep gaze/pinch from
+        // mis-triggering Decline vs Accept; Decline stays the low-emphasis action.
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(GazeDropTokens.ActionSpacing)) {
+            FileAction(locale.text("拒绝", "Decline"), onReject, enabled = !busy,
+                modifier = Modifier.weight(1f))
             FileAction(locale.text("接受并保存", "Accept and save"), onSave,
-                primary = true, enabled = !busy && item.sigil.isNotBlank(), icon = R.drawable.gd_check_circle)
+                primary = true, enabled = !busy && item.sigil.isNotBlank(), icon = R.drawable.gd_check_circle,
+                modifier = Modifier.weight(1f))
         }
     }
 }
