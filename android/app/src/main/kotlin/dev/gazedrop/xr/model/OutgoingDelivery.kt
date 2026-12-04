@@ -7,7 +7,7 @@ enum class DeliveryPhase {
     DELIVERED, SAVED, DECLINED, FAILED, UNKNOWN,
 }
 
-enum class DeliveryFailure { FILE_UNREADABLE, FILE_TOO_LARGE, PAIRING_EXPIRED, DELIVERY_UNCONFIRMED, EXCERPT_UNSUPPORTED }
+enum class DeliveryFailure { FILE_UNREADABLE, FILE_TOO_LARGE, PAIRING_EXPIRED, DELIVERY_UNCONFIRMED, EXCERPT_UNSUPPORTED, CANCELLED }
 
 enum class ReceiptEnd { PAIRING_EXPIRED, RECEIVER_CLOSED }
 
@@ -40,6 +40,16 @@ data class OutgoingDelivery(
 
     val isUploading: Boolean
         get() = phase == DeliveryPhase.PREPARING || phase == DeliveryPhase.TRANSFERRING || phase == DeliveryPhase.VERIFYING
+
+    /**
+     * T37/M3: a user-initiated cancel parks an in-flight transfer in an explicit failed state
+     * that the retry availability rule can turn into a retryable draft. Already-decided phases
+     * are left untouched (cancelling the upload job never reaches them).
+     */
+    internal fun cancelledByUser(): OutgoingDelivery =
+        if (isUploading) {
+            copy(phase = DeliveryPhase.FAILED, speedBytesPerSecond = null, failure = DeliveryFailure.CANCELLED)
+        } else this
 
     internal val awaitsDecision: Boolean
         get() = phase == DeliveryPhase.AWAITING_DECISION || phase == DeliveryPhase.RECEIPT_UNAVAILABLE

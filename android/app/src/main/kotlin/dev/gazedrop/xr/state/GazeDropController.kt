@@ -63,6 +63,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Call
 
 object RadarLayoutEngine {
     fun buildPlacements(
@@ -160,6 +161,9 @@ class GazeDropController private constructor(context: Context) {
     private var discoveryJob: Job? = null
     private var pairingJob: Job? = null
     private var fileSelectionJob: Job? = null
+    // T37/M3: the in-flight outgoing upload (file or reviewed excerpt) and its live HTTP call.
+    private var transferJob: Job? = null
+    private var activeUploadCall: Call? = null
     private val receiptWakeups = mutableMapOf<String, Channel<Unit>>()
     private val receiptSlots = Semaphore(3)
     private var selecting = false
@@ -432,7 +436,7 @@ class GazeDropController private constructor(context: Context) {
             isExcerpt = true, phase = DeliveryPhase.TRANSFERRING)
         val capsule = ContextCapsule(id = id, summary = preview.text)
         _state.update { it.startOutgoing(outgoing) }
-        scope.launch {
+        val job = scope.launch {
             try {
                 val item = api.sendCapsuleDirect(session.targetUrl, session, capsule).getOrThrow()
                 val sent = outgoing.afterExcerptUpload(item, id)
@@ -442,16 +446,22 @@ class GazeDropController private constructor(context: Context) {
                 }
                 if (sent.awaitsDecision) observeDecision(id, session, item.id, capsuleId = id)
             } catch (e: CancellationException) {
+                _state.update { it.updateOutgoing(id) { current -> current.cancelledByUser() } }
                 throw e
             } catch (e: Exception) {
+                val cancelled = !currentCoroutineContext().isActive
                 val failure = when {
+                    cancelled -> DeliveryFailure.CANCELLED
                     e is ExcerptUnsupportedException -> DeliveryFailure.EXCERPT_UNSUPPORTED
                     !session.isCurrent() -> DeliveryFailure.PAIRING_EXPIRED
                     else -> DeliveryFailure.DELIVERY_UNCONFIRMED
                 }
-                _state.update { it.updateOutgoing(id) { current -> current.copy(phase = DeliveryPhase.FAILED, failure = failure) } }
+                _state.update { it.updateOutgoing(id) { current ->
+                    current.copy(phase = DeliveryPhase.FAILED, failure = failure)
+                }.withRetryAvailability() }
             }
         }
+        registerTransferJob(job)
     }
 
     fun beamActivePayload() {
@@ -474,7 +484,7 @@ class GazeDropController private constructor(context: Context) {
             sessionId = session.sessionId, startedAt = Instant.now().toString(),
         )
         _state.update { it.startOutgoing(delivery) }
-        scope.launch {
+        val job = scope.launch {
             try {
                 val (sha, size) = withContext(Dispatchers.IO) {
                     if (file.sizeBytes > FileTransferWire.maxFileBytes) throw FileSizeLimitExceeded()
@@ -505,14 +515,18 @@ class GazeDropController private constructor(context: Context) {
                                 bytesSent = bytes, totalBytes = total, speedBytesPerSecond = speed.takeIf { !flushed && it > 0 })
                         } }
                     },
+                    onCallReady = { call -> activeUploadCall = call },
                 ).getOrThrow()
                 _state.update { it.updateOutgoing(attemptId) { current -> current.afterUpload(receipt) }.copy(pickedFile = null) }
                 if (receipt.status == "pending_approval") observeDecision(attemptId, session, receipt.transferId)
             } catch (e: CancellationException) {
+                _state.update { it.updateOutgoing(attemptId) { current -> current.cancelledByUser() }.withRetryAvailability() }
                 throw e
             } catch (e: Exception) {
+                val cancelled = !currentCoroutineContext().isActive
                 _state.update { it.updateOutgoing(attemptId) { current ->
                     val failure = when {
+                        cancelled -> DeliveryFailure.CANCELLED
                         e is FileSizeLimitExceeded -> DeliveryFailure.FILE_TOO_LARGE
                         e is ReceiptAccessEnded -> DeliveryFailure.PAIRING_EXPIRED
                         current.phase == DeliveryPhase.PREPARING -> DeliveryFailure.FILE_UNREADABLE
@@ -522,6 +536,7 @@ class GazeDropController private constructor(context: Context) {
                 }.withRetryAvailability() }
             }
         }
+        registerTransferJob(job)
     }
 
     fun returnToFileDraft() {
@@ -537,12 +552,24 @@ class GazeDropController private constructor(context: Context) {
         else _state.update { it.withRetryAvailability() }
     }
 
-    private fun GazeDropUiState.withRetryAvailability(): GazeDropUiState {
-        val delivery = currentOutgoing?.takeIf { !it.isExcerpt && it.phase == DeliveryPhase.FAILED } ?: return this
-        val session = activeSessionForSelected
-        val retry = pickedFile != null && session != null && selectedPeerId == delivery.peerId &&
-            session.peerId == delivery.peerId && confirmedSessionId == session.sessionId && session.isCurrent()
-        return if (retry == delivery.canRetry) this else updateOutgoing(delivery.attemptId) { it.copy(canRetry = retry) }
+    /**
+     * T37/M3: stop the active outgoing upload. The OkHttp call is cancelled first so the socket
+     * and the streaming body abort immediately (blocking IO is not cooperative with coroutine
+     * cancellation); the upload job is then cancelled and the delivery is parked in a retryable
+     * CANCELLED state. The HUD stop action (T38/A) calls this.
+     */
+    fun cancelActiveTransfer() {
+        activeUploadCall?.cancel()
+        val job = transferJob ?: return
+        if (job.isActive) job.cancel(CancellationException("user cancelled transfer"))
+    }
+
+    private fun registerTransferJob(job: Job) {
+        transferJob = job
+        job.invokeOnCompletion {
+            if (transferJob === job) transferJob = null
+            activeUploadCall = null
+        }
     }
 
     fun checkReceipt(attemptId: String) {
