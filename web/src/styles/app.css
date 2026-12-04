@@ -136,8 +136,15 @@ li.row, .incoming { border-bottom: 1px solid var(--line); }
 .receipt-compact .delivery-light { width: 14px; height: 3px; }
 .transfer-flow.saved { --fill-start: #84b7a3; --fill-end: #488677; }
 .transfer-flow.rejected, .transfer-flow.stopped { --fill-start: #c7c3bb; --fill-end: #a19b92; }
+.transfer-flow.waiting { --fill-start: #e3b968; --fill-end: #c08a2e; }
 .transfer-flow.saved .phase-name svg { color: #357465; }
 .transfer-flow.rejected .phase-name svg, .transfer-flow.stopped .phase-name svg { color: #855437; }
+.transfer-flow.waiting .phase-name svg { color: #8a5a12; }
+/* Waiting is a decision state, not a full transfer: tint the empty groove. */
+.transfer-flow.waiting .flow-track {
+  background: linear-gradient(180deg, #e7d6b2 0, #f3ead6 46%, #faf5e9 100%);
+  box-shadow: inset 0 1px 2px #8a6d3b38, 0 1px 0 #fff, 0 2px 5px -4px #6b542655;
+}
 .transfer-flow.compact { margin: 13px 0; }
 .compact .phase-name { font-size: 16px; }
 .compact .flow-number { font-size: 19px; }

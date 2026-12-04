@@ -41,9 +41,13 @@ export function TransferProgress({ phase, name, size, type, file, locale, bytes,
   const saved = phase === 'saved' || phase === 'savedHere'
   const waiting = phase === 'pending' || phase === 'pendingHere'
   const stopped = ['failed', 'unverified', 'unknown', 'expired', 'unavailable'].includes(phase)
-  const delivered = saved || waiting || phase === 'delivered' || phase === 'saving'
+  // Only a genuinely complete delivery/save may fill the track to 100%.
+  // Decision and terminal-non-success states (waiting, rejected, unknown,
+  // failed, expired, unavailable) keep an empty track: a full bar next to
+  // "waiting/declined/unconfirmed" reads as a completed transfer (T19).
+  const complete = saved || phase === 'delivered'
   const active = moving || phase === 'checking' || phase === 'preparing' || phase === 'saving'
-  const filled = percent ?? (delivered || (checksum && ['expired', 'unavailable', 'rejected'].includes(phase)) ? 100 : 0)
+  const filled = percent ?? (complete ? 100 : 0)
   const tone = saved ? 'saved' : phase === 'rejected' ? 'rejected' : stopped ? 'stopped' : waiting ? 'waiting' : 'neutral'
   const Mark = saved ? Check : phase === 'rejected' ? X : stopped ? CircleAlert : waiting ? Clock3 : null
   const note = phase === 'checking' ? c.checkSize : phase === 'delivered' ? c.legacyReceipt :
