@@ -39,6 +39,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -141,7 +143,16 @@ internal fun SharingWindow(
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(22.dp)) {
-                    Text(text = "GazeDrop", color = Colors.Ink, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
+                    // T47: header now carries the locked inbox-slot mark beside
+                    // the wordmark; the group exposes one stable brand name.
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.clearAndSetSemantics { contentDescription = "GazeDrop" },
+                    ) {
+                        HeaderBrandMark(locale)
+                        Text(text = "GazeDrop", color = Colors.Ink, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
+                    }
                     if (wide) Navigation()
                     Spacer(Modifier.weight(1f))
                     Tools()
