@@ -350,6 +350,7 @@ class GazeDropController private constructor(context: Context) {
         if (uri == null) reportInvalidShare() else loadSelectedFile(uri, systemShare = true)
     }
 
+    /** T22: an unusable system share (non-file/unsupported/oversized) only prompts; the ready draft stays. */
     fun reportInvalidShare() = errorMessage("请分享一份可读取的文件，或最多 4 KB 的纯文本。",
         "Share one readable file or up to 4 KB of plain text.")
 
@@ -361,12 +362,14 @@ class GazeDropController private constructor(context: Context) {
                 runCatching { media.describePickedUri(uri)?.takeIf { media.openUriStream(uri)?.use { true } == true } }.getOrNull()
             }
             if (picked == null) {
+                // T22: an unreadable share/pick only shows the notice; the existing draft,
+                // selected peer and confirmed pairing are preserved (see SystemShareEntryPolicy).
                 errorMessage("无法读取所选文件，请重新选择。", "Could not read this file. Choose another file.")
             } else {
                 if (systemShare) pairingJob?.cancel()
-                _state.update {
-                    val ready = if (systemShare) it.beginSystemShare() else it.clearOutgoingFocus()
-                    ready.copy(pickedFile = picked, composingExcerpt = false, bannerMessage = null, bannerIsError = false)
+                _state.update { current ->
+                    if (systemShare) SystemShareEntryPolicy.acceptedSystemFile(current, picked)
+                    else SystemShareEntryPolicy.acceptedPickedFile(current, picked)
                 }
             }
         }
