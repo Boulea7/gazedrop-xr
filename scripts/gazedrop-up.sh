@@ -84,6 +84,10 @@ if [[ "${HAS_WEB_DIR_ARG}" == "0" && -f "${WEB_DIR}/index.html" ]]; then
   CMD_ARGS+=(--web-dir "${WEB_DIR}")
   echo "Serving web companion from ${WEB_DIR}"
 fi
+# C-T04 optional loopback control token: export GAZEDROP_CONTROL_TOKEN in the
+# environment (inherited by the daemon) or pass --control-token <secret> in
+# "$@" below; gazedropd then requires the X-GazeDrop-Control-Token header on
+# control routes. The /api/v1/health readiness probe stays unauthenticated.
 nohup "${BIN}" "${CMD_ARGS[@]}" "$@" </dev/null >"${LOG_FILE}" 2>&1 &
 PID=$!
 
