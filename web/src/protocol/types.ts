@@ -198,18 +198,18 @@ export interface InboxItem {
   decided_at?: string
 }
 
-export interface KiroshiScanSpec {
+export interface OptiScanSpec {
   label: string
   value: string
 }
 
-export interface KiroshiScanResult {
+export interface OptiScanResult {
   id: string
   entity_name: string
   category: string
   confidence: number
   summary: string
-  specs: KiroshiScanSpec[]
+  specs: OptiScanSpec[]
   lore_tags: string[]
   detected_text?: string
   suggested_actions?: string[]

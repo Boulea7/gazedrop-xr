@@ -22,9 +22,9 @@ import kotlin.math.min
 import kotlin.math.sin
 
 /**
- * Original copyright-clean AGSL GPU shaders inspired by Kiroshi cyber-optics & Trisolaran Sophons:
+ * Original copyright-clean AGSL GPU shaders inspired by OptiScan cyber-optics & Trisolaran Sophons:
  * 1. RADAR_SWEEP_AGSL: Rotating cyan/amber phosphor radar sweep + concentric orbital grids.
- * 2. KIROSHI_LOCK_RING_AGSL: 1.0s contracting 4-corner bracket reticle + 12-segment optical lock ring.
+ * 2. OPTISCAN_LOCK_RING_AGSL: 1.0s contracting 4-corner bracket reticle + 12-segment optical lock ring.
  * 3. SOPHON_BEAM_ARC_AGSL: High-velocity neon Bézier data-stream arc with traveling Sophon packets.
  */
 object SophonAgslShaders {
@@ -75,7 +75,7 @@ object SophonAgslShaders {
         }
     """
 
-    const val KIROSHI_LOCK_RING_AGSL: String = """
+    const val OPTISCAN_LOCK_RING_AGSL: String = """
         uniform float2 uResolution;
         uniform float2 uCenter;
         uniform float uTime;
@@ -174,7 +174,7 @@ object SophonAgslShaders {
 }
 
 @Composable
-fun KiroshiRadarOpticsLayer(
+fun OptiScanRadarOpticsLayer(
     timeSec: Float,
     lockTargetNormalized: Offset?,
     lockProgress: Float,
@@ -185,7 +185,7 @@ fun KiroshiRadarOpticsLayer(
     modifier: Modifier = Modifier,
 ) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        KiroshiRadarAgslApi33(
+        OptiScanRadarAgslApi33(
             timeSec = timeSec,
             lockTargetNormalized = lockTargetNormalized,
             lockProgress = lockProgress,
@@ -196,7 +196,7 @@ fun KiroshiRadarOpticsLayer(
             modifier = modifier,
         )
     } else {
-        KiroshiRadarCanvasFallback(
+        OptiScanRadarCanvasFallback(
             timeSec = timeSec,
             lockTargetNormalized = lockTargetNormalized,
             lockProgress = lockProgress,
@@ -211,7 +211,7 @@ fun KiroshiRadarOpticsLayer(
 
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)
 @Composable
-private fun KiroshiRadarAgslApi33(
+private fun OptiScanRadarAgslApi33(
     timeSec: Float,
     lockTargetNormalized: Offset?,
     lockProgress: Float,
@@ -222,7 +222,7 @@ private fun KiroshiRadarAgslApi33(
     modifier: Modifier = Modifier,
 ) {
     val radarShader = remember { RuntimeShader(SophonAgslShaders.RADAR_SWEEP_AGSL) }
-    val lockShader = remember { RuntimeShader(SophonAgslShaders.KIROSHI_LOCK_RING_AGSL) }
+    val lockShader = remember { RuntimeShader(SophonAgslShaders.OPTISCAN_LOCK_RING_AGSL) }
     val beamShader = remember { RuntimeShader(SophonAgslShaders.SOPHON_BEAM_ARC_AGSL) }
     val cyan = GazeDropPalette.Accent
     val amber = GazeDropPalette.Secondary
@@ -272,7 +272,7 @@ private fun KiroshiRadarAgslApi33(
 }
 
 @Composable
-private fun KiroshiRadarCanvasFallback(
+private fun OptiScanRadarCanvasFallback(
     timeSec: Float,
     lockTargetNormalized: Offset?,
     lockProgress: Float,

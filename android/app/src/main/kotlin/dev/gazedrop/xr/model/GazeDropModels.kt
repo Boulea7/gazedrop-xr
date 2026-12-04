@@ -45,23 +45,23 @@ enum class BeamSourceTab {
     CAPSULE,
     SCREENSHOTS,
     FILE_CLIPBOARD,
-    KIROSHI_SCAN,
+    OPTISCAN_SCAN,
 }
 
 @Serializable
-data class KiroshiScanSpec(
+data class OptiScanSpec(
     val label: String = "",
     val value: String = "",
 )
 
 @Serializable
-data class KiroshiScanResult(
+data class OptiScanResult(
     val id: String = "",
     val entityName: String = "",
     val category: String = "",
     val confidence: Double = 0.0,
     val summary: String = "",
-    val specs: List<KiroshiScanSpec> = emptyList(),
+    val specs: List<OptiScanSpec> = emptyList(),
     val loreTags: List<String> = emptyList(),
     val detectedText: String = "",
     val suggestedActions: List<String> = emptyList(),
@@ -313,7 +313,7 @@ data class GazeDropUiState(
     val deepLinkPendingPeer: String? = null,
     val scanInProgress: Boolean = false,
     val scanHintInput: String = "",
-    val latestScanResult: KiroshiScanResult? = null,
+    val latestScanResult: OptiScanResult? = null,
     val scanError: String? = null,
     val capsuleWindowOpen: Boolean = false,
 ) {

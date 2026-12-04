@@ -98,7 +98,7 @@ func TestEndToEndPeerGazeLockFileAndCapsuleConsent(t *testing.T) {
 	// owner CLI/Web upload the bytes as multipart/form-data with the explicit
 	// session established by gaze/lock above.
 	wantName := "会议摘要 + 1.txt"
-	wantBytes := []byte("Real PICO Space Pro Kiroshi capture payload 2026")
+	wantBytes := []byte("Real PICO Space Pro OptiScan capture payload 2026")
 	var beamBody bytes.Buffer
 	beamForm := multipart.NewWriter(&beamBody)
 	for name, value := range map[string]string{
@@ -269,7 +269,7 @@ func TestLocalControlGuardRejectsNonLoopbackRequests(t *testing.T) {
 	}
 }
 
-func TestKiroshiScanAnalyzeEndpoint(t *testing.T) {
+func TestOptiScanAnalyzeEndpoint(t *testing.T) {
 	_, ts, _, _ := newTestNode(t, "gd-mac-scan", "StudioMac", "mac")
 
 	img := image.NewRGBA(image.Rect(0, 0, 32, 18))
@@ -279,7 +279,7 @@ func TestKiroshiScanAnalyzeEndpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	reqBody, _ := json.Marshal(model.KiroshiScanRequest{
+	reqBody, _ := json.Marshal(model.OptiScanRequest{
 		ImageBase64: base64.StdEncoding.EncodeToString(buf.Bytes()),
 		Hint:        "Spatial Display",
 		Locale:      "zh-CN",
@@ -293,7 +293,7 @@ func TestKiroshiScanAnalyzeEndpoint(t *testing.T) {
 		t.Fatalf("expected 200 OK, got %d", resp.StatusCode)
 	}
 
-	var res model.KiroshiScanResult
+	var res model.OptiScanResult
 	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
 		t.Fatalf("decode scan result failed: %v", err)
 	}

@@ -579,7 +579,7 @@ func makeSolidPNG(t *testing.T, w, h int, c color.RGBA) []byte {
 	return buf.Bytes()
 }
 
-func TestKiroshiScanAnalyzeRejectsInvalidPayloadsAndEnforcesControlGuard(t *testing.T) {
+func TestOptiScanAnalyzeRejectsInvalidPayloadsAndEnforcesControlGuard(t *testing.T) {
 	tmp := t.TempDir()
 	srv := server.New(server.Config{
 		PeerID:        "gd-mac-scan-adv",
@@ -662,7 +662,7 @@ func TestKiroshiScanAnalyzeRejectsInvalidPayloadsAndEnforcesControlGuard(t *test
 	}
 }
 
-func TestKiroshiScanAnalyzeHonestFallbackCascadeAndRedaction(t *testing.T) {
+func TestOptiScanAnalyzeHonestFallbackCascadeAndRedaction(t *testing.T) {
 	// 1. All configured upstream VLM backends fail or return garbage -> must cascade honestly
 	// to local-image-inspect with real computed metadata and ZERO fake hardcoded objects.
 	brokenOllama := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -731,7 +731,7 @@ func TestKiroshiScanAnalyzeHonestFallbackCascadeAndRedaction(t *testing.T) {
 
 	for _, locale := range []string{"en", "zh-CN"} {
 		t.Run("cascade_honest_png_"+locale, func(t *testing.T) {
-			reqBody, _ := json.Marshal(model.KiroshiScanRequest{
+			reqBody, _ := json.Marshal(model.OptiScanRequest{
 				ImageBase64: base64.StdEncoding.EncodeToString(pngBytes),
 				Locale:      locale,
 			})
@@ -743,7 +743,7 @@ func TestKiroshiScanAnalyzeHonestFallbackCascadeAndRedaction(t *testing.T) {
 			if resp.StatusCode != http.StatusOK {
 				t.Fatalf("expected 200 OK after honest fallback, got %d", resp.StatusCode)
 			}
-			var res model.KiroshiScanResult
+			var res model.OptiScanResult
 			if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
 				t.Fatalf("decode response: %v", err)
 			}
@@ -760,7 +760,7 @@ func TestKiroshiScanAnalyzeHonestFallbackCascadeAndRedaction(t *testing.T) {
 			}
 			// Verify ZERO fabricated hardcoded objects in entity_name or summary.
 			combined := strings.ToLower(res.EntityName + " " + res.Summary)
-			for _, fakeObj := range []string{"iphone", "macbook", "arasaka", "sony", "coffee mug", "mechanical keyboard"} {
+			for _, fakeObj := range []string{"iphone", "macbook", "helios-corp", "sony", "coffee mug", "mechanical keyboard"} {
 				if strings.Contains(combined, fakeObj) {
 					t.Fatalf("fallback scan fabricated fake object %q: %+v", fakeObj, res)
 				}
@@ -769,7 +769,7 @@ func TestKiroshiScanAnalyzeHonestFallbackCascadeAndRedaction(t *testing.T) {
 	}
 
 	// 2. Non-image binary/text bytes encoded in valid base64 -> honest unclassified fallback (confidence=0.42).
-	nonImageReq, _ := json.Marshal(model.KiroshiScanRequest{
+	nonImageReq, _ := json.Marshal(model.OptiScanRequest{
 		ImageBase64: base64.StdEncoding.EncodeToString([]byte("raw telemetry bytes without image header")),
 		Locale:      "en",
 	})
@@ -781,7 +781,7 @@ func TestKiroshiScanAnalyzeHonestFallbackCascadeAndRedaction(t *testing.T) {
 	if respNI.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 OK for non-image fallback inspection, got %d", respNI.StatusCode)
 	}
-	var niRes model.KiroshiScanResult
+	var niRes model.OptiScanResult
 	_ = json.NewDecoder(respNI.Body).Decode(&niRes)
 	if niRes.AnalyzerBackend != "local-image-inspect" || niRes.Confidence != 0.42 || niRes.EntityName != "Unclassified Optical Payload" {
 		t.Fatalf("unexpected non-image fallback result: %+v", niRes)
@@ -791,12 +791,12 @@ func TestKiroshiScanAnalyzeHonestFallbackCascadeAndRedaction(t *testing.T) {
 	// MUST be sanitized and clamped by finalizeResult.
 	secrets := syntheticSecrets()
 	geminiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		dossier := model.KiroshiScanResult{
+		dossier := model.OptiScanResult{
 			EntityName:   "Rack Switch",
 			Category:     "Networking",
 			Confidence:   9.75, // out of range -> must clamp to 1.0
 			Summary:      "Managed switch with leaked " + secrets["anthropic"],
-			Specs:        []model.KiroshiScanSpec{{Label: "AdminToken", Value: secrets["bearer"]}},
+			Specs:        []model.OptiScanSpec{{Label: "AdminToken", Value: secrets["bearer"]}},
 			DetectedText: "API_KEY=" + secrets["openai"],
 		}
 		rawDossier, _ := json.Marshal(dossier)
@@ -834,7 +834,7 @@ func TestKiroshiScanAnalyzeHonestFallbackCascadeAndRedaction(t *testing.T) {
 	tsGemini := httptest.NewServer(srvGemini.Handler())
 	defer tsGemini.Close()
 
-	gemReq, _ := json.Marshal(model.KiroshiScanRequest{
+	gemReq, _ := json.Marshal(model.OptiScanRequest{
 		ImageBase64: base64.StdEncoding.EncodeToString(pngBytes),
 		Locale:      "en",
 	})
@@ -846,7 +846,7 @@ func TestKiroshiScanAnalyzeHonestFallbackCascadeAndRedaction(t *testing.T) {
 	if respG.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 OK from Gemini scan, got %d", respG.StatusCode)
 	}
-	var gemRes model.KiroshiScanResult
+	var gemRes model.OptiScanResult
 	_ = json.NewDecoder(respG.Body).Decode(&gemRes)
 	if gemRes.AnalyzerBackend != "gemini:gemini-2.5-flash" {
 		t.Fatalf("expected gemini:gemini-2.5-flash backend, got %q", gemRes.AnalyzerBackend)
@@ -857,7 +857,7 @@ func TestKiroshiScanAnalyzeHonestFallbackCascadeAndRedaction(t *testing.T) {
 	gemJSON, _ := json.Marshal(gemRes)
 	for _, leaked := range []string{strings.Repeat("a", 16), strings.Repeat("b", 16), strings.Repeat("n", 16)} {
 		if strings.Contains(string(gemJSON), leaked) {
-			t.Fatalf("secret %q leaked in KiroshiScanResult: %s", leaked, string(gemJSON))
+			t.Fatalf("secret %q leaked in OptiScanResult: %s", leaked, string(gemJSON))
 		}
 	}
 	if !strings.Contains(gemRes.Summary, capsule.RedactedPlaceholder) ||

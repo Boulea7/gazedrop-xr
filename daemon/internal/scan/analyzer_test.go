@@ -62,7 +62,7 @@ func TestLocalImageInspectHonestFallbackAndRedaction(t *testing.T) {
 	b64 := "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngBytes)
 
 	analyzer := NewAnalyzer(Options{DisableAutoNet: true})
-	res, err := analyzer.Analyze(context.Background(), model.KiroshiScanRequest{
+	res, err := analyzer.Analyze(context.Background(), model.OptiScanRequest{
 		ImageBase64: b64,
 		Hint:        "Workstation monitor",
 		Locale:      "en-US",
@@ -97,12 +97,12 @@ func TestOllamaVisionBackend(t *testing.T) {
 		})
 	})
 	mux.HandleFunc("POST /api/chat", func(w http.ResponseWriter, r *http.Request) {
-		dossier := model.KiroshiScanResult{
+		dossier := model.OptiScanResult{
 			EntityName: "Mechanical Keyboard",
 			Category:   "Peripheral",
 			Confidence: 0.92,
 			Summary:    "Compact 75% aluminum mechanical keyboard with cyan backlight.",
-			Specs: []model.KiroshiScanSpec{
+			Specs: []model.OptiScanSpec{
 				{Label: "Layout", Value: "75% ANSI"},
 			},
 			LoreTags:         []string{"HARDWARE", "INPUT_DEVICE"},
@@ -125,7 +125,7 @@ func TestOllamaVisionBackend(t *testing.T) {
 		ProbeHTTPClient: ts.Client(),
 	})
 
-	res, err := analyzer.Analyze(context.Background(), model.KiroshiScanRequest{
+	res, err := analyzer.Analyze(context.Background(), model.OptiScanRequest{
 		ImageBase64: base64.StdEncoding.EncodeToString(pngBytes),
 		Locale:      "en",
 	})
@@ -167,7 +167,7 @@ func TestOpenAICompatibleVisionBackend(t *testing.T) {
 		HTTPClient:     ts.Client(),
 	})
 
-	res, err := analyzer.Analyze(context.Background(), model.KiroshiScanRequest{
+	res, err := analyzer.Analyze(context.Background(), model.OptiScanRequest{
 		ImageBase64: base64.StdEncoding.EncodeToString(pngBytes),
 		Locale:      "zh-CN",
 	})

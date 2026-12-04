@@ -64,7 +64,7 @@ Once `gazedrop mcp` is registered, prefer calling its structured tools directly:
 3. **`gazedrop_send_context`** `[Write — ask user before beaming]` — Packs a secret-redacted `.agctx.json` Context Capsule from the workspace (`cwd`, summary, key files, prompt intent) and beams it to the peer's Consent Gate.
 4. **`gazedrop_inbox_list`** `[Read-only]` — Lists inbound files and Context Capsules (`pending_approval`, `saved`, `dispatched`, `rejected`).
 5. **`gazedrop_approve_dispatch`** `[Write — requires explicit user approval]` — Saves an inbound file/capsule, dispatches a capsule to a chosen local agent (`claude-code`, `codex`, `antigravity`, `persona`, `buffin`) with real receipt tracking, or rejects it.
-6. **`gazedrop_scan_analyze`** `[Read-only]` — Runs Kiroshi Optical Object/World Scanner analysis (`POST /api/v1/scan/analyze`) via local Ollama/MLX VLM, configured Vision API, or local image/EXIF/QR inspection.
+6. **`gazedrop_scan_analyze`** `[Read-only]` — Runs OptiScan Optical Object/World Scanner analysis (`POST /api/v1/scan/analyze`) via local Ollama/MLX VLM, configured Vision API, or local image/EXIF/QR inspection.
 
 ## CLI Quick Reference (`gazedrop`)
 
@@ -96,7 +96,7 @@ gazedrop approve <item_id>
 gazedrop approve <item_id> --dispatch --agent claude-code
 gazedrop reject <item_id> --reason "Not expected"
 
-# Run Kiroshi optical world/object analysis on an image or FOV capture
+# Run OptiScan optical world/object analysis on an image or FOV capture
 gazedrop scan ./capture.png --hint "workstation monitor" --locale zh-CN
 
 # Stream real-time WebSocket events

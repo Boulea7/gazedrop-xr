@@ -5,7 +5,7 @@ import dev.gazedrop.xr.model.ContextCapsule
 import dev.gazedrop.xr.model.GazeSession
 import dev.gazedrop.xr.model.IdentityCard
 import dev.gazedrop.xr.model.InboxItem
-import dev.gazedrop.xr.model.KiroshiScanResult
+import dev.gazedrop.xr.model.OptiScanResult
 import dev.gazedrop.xr.model.TransferRecord
 import java.io.IOException
 import java.io.InputStream
@@ -576,12 +576,12 @@ class GazeDropApiClient(
         }
     }
 
-    suspend fun analyzeKiroshiScan(
+    suspend fun analyzeOptiScan(
         companionUrl: String,
         imageBase64: String,
         hint: String? = null,
         locale: String = "zh-CN",
-    ): Result<KiroshiScanResult> = withContext(Dispatchers.IO) {
+    ): Result<OptiScanResult> = withContext(Dispatchers.IO) {
         runCatching {
             val url = "${companionUrl.trimEnd('/')}/api/v1/scan/analyze"
             requireAllowed(url)
@@ -595,7 +595,7 @@ class GazeDropApiClient(
                 val text = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) throw IOException("POST /api/v1/scan/analyze failed (HTTP ${resp.code}): $text")
                 val obj = GazeDropJsonCodec.json.parseToJsonElement(text).jsonObject
-                GazeDropJsonCodec.parseKiroshiScanResult(obj)
+                GazeDropJsonCodec.parseOptiScanResult(obj)
             }
         }
     }

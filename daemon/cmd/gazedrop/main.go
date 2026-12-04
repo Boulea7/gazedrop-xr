@@ -788,7 +788,7 @@ func runScan(args []string) error {
 	if fs.NArg() < 1 {
 		return errors.New("usage: gazedrop scan <IMAGE_PATH> [--hint TEXT] [--locale zh-CN|en]")
 	}
-	raw, err := doAPI(http.MethodPost, *daemonURL, "/api/v1/scan/analyze", model.KiroshiScanRequest{
+	raw, err := doAPI(http.MethodPost, *daemonURL, "/api/v1/scan/analyze", model.OptiScanRequest{
 		ImagePath: fs.Arg(0),
 		Hint:      *hint,
 		Locale:    *locale,
@@ -800,11 +800,11 @@ func runScan(args []string) error {
 		fmt.Println(string(raw))
 		return nil
 	}
-	var res model.KiroshiScanResult
+	var res model.OptiScanResult
 	if err := json.Unmarshal(raw, &res); err != nil {
 		return err
 	}
-	fmt.Printf("KIROSHI SCAN [%s] (%s · %.0f%%)\n", res.EntityName, res.AnalyzerBackend, res.Confidence*100)
+	fmt.Printf("OPTISCAN SCAN [%s] (%s · %.0f%%)\n", res.EntityName, res.AnalyzerBackend, res.Confidence*100)
 	fmt.Printf("  Category: %s\n", res.Category)
 	fmt.Printf("  Summary:  %s\n", res.Summary)
 	for _, sp := range res.Specs {

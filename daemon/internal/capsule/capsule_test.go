@@ -27,7 +27,7 @@ func TestRedactTextScrubsSecrets(t *testing.T) {
 		"GITHUB_TOKEN=" + fakeGHKey,
 		"Authorization: Bearer supersecretbearertoken1234567890",
 		fakePEMHead + "\nAAAAb3NzaC1rZXktdjE=\n" + fakePEMTail,
-		"safe line: GazeDrop XR Kiroshi optics",
+		"safe line: GazeDrop XR OptiScan optics",
 	}, "\n")
 
 	cleaned, count := RedactText(sample)
@@ -45,7 +45,7 @@ func TestRedactTextScrubsSecrets(t *testing.T) {
 			t.Fatalf("secret %q leaked after redaction:\n%s", secret, cleaned)
 		}
 	}
-	if !strings.Contains(cleaned, "GazeDrop XR Kiroshi optics") {
+	if !strings.Contains(cleaned, "GazeDrop XR OptiScan optics") {
 		t.Fatalf("safe text was unexpectedly removed")
 	}
 }

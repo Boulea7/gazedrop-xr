@@ -148,7 +148,7 @@ func ToolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "gazedrop_scan_analyze",
-			Description: "Run Kiroshi optical world/object background analysis on a base64 FOV frame or local image path via configured VLM backends (Ollama/MLX/OpenAI/Gemini/Doubao) or honest local image/metadata inspection.",
+			Description: "Run OptiScan optical world/object background analysis on a base64 FOV frame or local image path via configured VLM backends (Ollama/MLX/OpenAI/Gemini/Doubao) or honest local image/metadata inspection.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{

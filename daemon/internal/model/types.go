@@ -184,28 +184,28 @@ type InboxItem struct {
 	DecidedAt       string          `json:"decided_at,omitempty"`
 }
 
-// KiroshiScanRequest submits an FOV frame or local image for Kiroshi optical analysis.
-type KiroshiScanRequest struct {
+// OptiScanRequest submits an FOV frame or local image for OptiScan optical analysis.
+type OptiScanRequest struct {
 	ImageBase64 string `json:"image_base64,omitempty"`
 	ImagePath   string `json:"image_path,omitempty"`
 	Hint        string `json:"hint,omitempty"`
 	Locale      string `json:"locale,omitempty"`
 }
 
-// KiroshiScanSpec is a structured technical attribute rendered in the Kiroshi dossier HUD.
-type KiroshiScanSpec struct {
+// OptiScanSpec is a structured technical attribute rendered in the OptiScan dossier HUD.
+type OptiScanSpec struct {
 	Label string `json:"label"`
 	Value string `json:"value"`
 }
 
-// KiroshiScanResult is the structured dossier returned by POST /api/v1/scan/analyze.
-type KiroshiScanResult struct {
+// OptiScanResult is the structured dossier returned by POST /api/v1/scan/analyze.
+type OptiScanResult struct {
 	ID               string            `json:"id"`
 	EntityName       string            `json:"entity_name"`
 	Category         string            `json:"category"`
 	Confidence       float64           `json:"confidence"`
 	Summary          string            `json:"summary"`
-	Specs            []KiroshiScanSpec `json:"specs"`
+	Specs            []OptiScanSpec `json:"specs"`
 	LoreTags         []string          `json:"lore_tags"`
 	DetectedText     string            `json:"detected_text"`
 	SuggestedActions []string          `json:"suggested_actions"`

@@ -6,8 +6,8 @@ import dev.gazedrop.xr.model.ContextCapsule
 import dev.gazedrop.xr.model.GazeSession
 import dev.gazedrop.xr.model.IdentityCard
 import dev.gazedrop.xr.model.InboxItem
-import dev.gazedrop.xr.model.KiroshiScanResult
-import dev.gazedrop.xr.model.KiroshiScanSpec
+import dev.gazedrop.xr.model.OptiScanResult
+import dev.gazedrop.xr.model.OptiScanSpec
 import dev.gazedrop.xr.model.PairingSymbols
 import dev.gazedrop.xr.model.TransferRecord
 import java.io.IOException
@@ -390,12 +390,12 @@ object GazeDropJsonCodec {
         )
     }
 
-    fun parseKiroshiScanResult(obj: JsonObject): KiroshiScanResult {
+    fun parseOptiScanResult(obj: JsonObject): OptiScanResult {
         val specs = obj["specs"]?.asArr()?.mapNotNull { elem ->
             val s = elem.asObj() ?: return@mapNotNull null
-            KiroshiScanSpec(label = s.str("label"), value = s.str("value"))
+            OptiScanSpec(label = s.str("label"), value = s.str("value"))
         } ?: emptyList()
-        return KiroshiScanResult(
+        return OptiScanResult(
             id = obj.str("id"),
             entityName = obj.str("entity_name"),
             category = obj.str("category"),

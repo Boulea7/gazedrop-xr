@@ -49,7 +49,7 @@ type Options struct {
 	ProbeHTTPClient *http.Client
 }
 
-// Analyzer performs real Kiroshi optical world/object analysis through configured VLM backends
+// Analyzer performs real OptiScan optical world/object analysis through configured VLM backends
 // with an honest local Go image/metadata inspection fallback (zero fake hardcoded scans).
 type Analyzer struct {
 	opts        Options
@@ -57,7 +57,7 @@ type Analyzer struct {
 	probeClient *http.Client
 }
 
-// NewAnalyzer creates a Kiroshi optical analyzer using Options and environment fallbacks.
+// NewAnalyzer creates a OptiScan optical analyzer using Options and environment fallbacks.
 func NewAnalyzer(opts Options) *Analyzer {
 	if opts.OllamaURL == "" && !opts.DisableAutoNet {
 		opts.OllamaURL = strings.TrimSpace(os.Getenv("OLLAMA_HOST"))
@@ -121,10 +121,10 @@ func NewAnalyzer(opts Options) *Analyzer {
 }
 
 // Analyze inspects an image via the best available real Vision backend or local image inspection.
-func (a *Analyzer) Analyze(ctx context.Context, req model.KiroshiScanRequest) (model.KiroshiScanResult, error) {
+func (a *Analyzer) Analyze(ctx context.Context, req model.OptiScanRequest) (model.OptiScanResult, error) {
 	rawBytes, mimeType, rawB64, err := loadImageBytes(req)
 	if err != nil {
-		return model.KiroshiScanResult{}, err
+		return model.OptiScanResult{}, err
 	}
 	locale := normalizeLocale(req.Locale)
 	hint := strings.TrimSpace(req.Hint)
@@ -165,7 +165,7 @@ func (a *Analyzer) Analyze(ctx context.Context, req model.KiroshiScanRequest) (m
 	return finalizeResult(a.localImageInspect(rawBytes, mimeType, hint, locale)), nil
 }
 
-func loadImageBytes(req model.KiroshiScanRequest) ([]byte, string, string, error) {
+func loadImageBytes(req model.OptiScanRequest) ([]byte, string, string, error) {
 	b64 := strings.TrimSpace(req.ImageBase64)
 	var mimeHint string
 	if b64 != "" {
@@ -231,20 +231,20 @@ func buildVisionPrompt(hint, locale string) string {
 		hintClause = fmt.Sprintf(" User focus hint: %q.", hint)
 	}
 	return fmt.Sprintf(
-		`You are a Kiroshi optical hardware & real-world object scanner. Inspect the image objectively and respond with ONLY a single JSON object (no markdown fences) in %s using exact keys: `+
+		`You are an OptiScan optical hardware & real-world object scanner. Inspect the image objectively and respond with ONLY a single JSON object (no markdown fences) in %s using exact keys: `+
 			`{"entity_name": string, "category": string, "confidence": number (0.0-1.0), "summary": string, "specs": [{"label": string, "value": string}], "lore_tags": [string], "detected_text": string, "suggested_actions": [string]}. `+
 			`Be truthful and factual; never invent hidden details not visible in the image.%s`,
 		lang, hintClause,
 	)
 }
 
-func (a *Analyzer) tryOllama(ctx context.Context, rawB64, hint, locale string) (model.KiroshiScanResult, bool) {
+func (a *Analyzer) tryOllama(ctx context.Context, rawB64, hint, locale string) (model.OptiScanResult, bool) {
 	base := strings.TrimRight(a.opts.OllamaURL, "/")
 	modelName := a.opts.OllamaModel
 	if modelName == "" {
 		detected, ok := a.detectOllamaVisionModel(ctx, base)
 		if !ok {
-			return model.KiroshiScanResult{}, false
+			return model.OptiScanResult{}, false
 		}
 		modelName = detected
 	}
@@ -264,16 +264,16 @@ func (a *Analyzer) tryOllama(ctx context.Context, rawB64, hint, locale string) (
 	rawBody, _ := json.Marshal(payload)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/api/chat", bytes.NewReader(rawBody))
 	if err != nil {
-		return model.KiroshiScanResult{}, false
+		return model.OptiScanResult{}, false
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := a.httpClient.Do(req)
 	if err != nil {
-		return model.KiroshiScanResult{}, false
+		return model.OptiScanResult{}, false
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return model.KiroshiScanResult{}, false
+		return model.OptiScanResult{}, false
 	}
 	var out struct {
 		Message struct {
@@ -281,11 +281,11 @@ func (a *Analyzer) tryOllama(ctx context.Context, rawB64, hint, locale string) (
 		} `json:"message"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 512*1024)).Decode(&out); err != nil {
-		return model.KiroshiScanResult{}, false
+		return model.OptiScanResult{}, false
 	}
 	parsed, ok := parseVisionJSON(out.Message.Content)
 	if !ok {
-		return model.KiroshiScanResult{}, false
+		return model.OptiScanResult{}, false
 	}
 	parsed.AnalyzerBackend = "ollama:" + modelName
 	return parsed, true
@@ -323,7 +323,7 @@ func (a *Analyzer) detectOllamaVisionModel(ctx context.Context, base string) (st
 	return "", false
 }
 
-func (a *Analyzer) tryOpenAICompatible(ctx context.Context, baseURL, apiKey, modelName, backendLabel, mimeType, rawB64, hint, locale string) (model.KiroshiScanResult, bool) {
+func (a *Analyzer) tryOpenAICompatible(ctx context.Context, baseURL, apiKey, modelName, backendLabel, mimeType, rawB64, hint, locale string) (model.OptiScanResult, bool) {
 	endpoint := strings.TrimRight(baseURL, "/") + "/chat/completions"
 	dataURI := fmt.Sprintf("data:%s;base64,%s", mimeType, rawB64)
 	payload := map[string]any{
@@ -342,7 +342,7 @@ func (a *Analyzer) tryOpenAICompatible(ctx context.Context, baseURL, apiKey, mod
 	rawBody, _ := json.Marshal(payload)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(rawBody))
 	if err != nil {
-		return model.KiroshiScanResult{}, false
+		return model.OptiScanResult{}, false
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if apiKey != "" {
@@ -350,11 +350,11 @@ func (a *Analyzer) tryOpenAICompatible(ctx context.Context, baseURL, apiKey, mod
 	}
 	resp, err := a.httpClient.Do(req)
 	if err != nil {
-		return model.KiroshiScanResult{}, false
+		return model.OptiScanResult{}, false
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return model.KiroshiScanResult{}, false
+		return model.OptiScanResult{}, false
 	}
 	var out struct {
 		Choices []struct {
@@ -364,17 +364,17 @@ func (a *Analyzer) tryOpenAICompatible(ctx context.Context, baseURL, apiKey, mod
 		} `json:"choices"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 512*1024)).Decode(&out); err != nil || len(out.Choices) == 0 {
-		return model.KiroshiScanResult{}, false
+		return model.OptiScanResult{}, false
 	}
 	parsed, ok := parseVisionJSON(out.Choices[0].Message.Content)
 	if !ok {
-		return model.KiroshiScanResult{}, false
+		return model.OptiScanResult{}, false
 	}
 	parsed.AnalyzerBackend = backendLabel
 	return parsed, true
 }
 
-func (a *Analyzer) tryGemini(ctx context.Context, mimeType, rawB64, hint, locale string) (model.KiroshiScanResult, bool) {
+func (a *Analyzer) tryGemini(ctx context.Context, mimeType, rawB64, hint, locale string) (model.OptiScanResult, bool) {
 	endpoint := fmt.Sprintf("%s/v1beta/models/%s:generateContent?key=%s",
 		strings.TrimRight(a.opts.GeminiBaseURL, "/"), a.opts.GeminiModel, a.opts.GeminiKey)
 	payload := map[string]any{
@@ -393,16 +393,16 @@ func (a *Analyzer) tryGemini(ctx context.Context, mimeType, rawB64, hint, locale
 	rawBody, _ := json.Marshal(payload)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(rawBody))
 	if err != nil {
-		return model.KiroshiScanResult{}, false
+		return model.OptiScanResult{}, false
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := a.httpClient.Do(req)
 	if err != nil {
-		return model.KiroshiScanResult{}, false
+		return model.OptiScanResult{}, false
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return model.KiroshiScanResult{}, false
+		return model.OptiScanResult{}, false
 	}
 	var out struct {
 		Candidates []struct {
@@ -414,34 +414,34 @@ func (a *Analyzer) tryGemini(ctx context.Context, mimeType, rawB64, hint, locale
 		} `json:"candidates"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 512*1024)).Decode(&out); err != nil || len(out.Candidates) == 0 || len(out.Candidates[0].Content.Parts) == 0 {
-		return model.KiroshiScanResult{}, false
+		return model.OptiScanResult{}, false
 	}
 	parsed, ok := parseVisionJSON(out.Candidates[0].Content.Parts[0].Text)
 	if !ok {
-		return model.KiroshiScanResult{}, false
+		return model.OptiScanResult{}, false
 	}
 	parsed.AnalyzerBackend = "gemini:" + a.opts.GeminiModel
 	return parsed, true
 }
 
-func parseVisionJSON(raw string) (model.KiroshiScanResult, bool) {
+func parseVisionJSON(raw string) (model.OptiScanResult, bool) {
 	s := strings.TrimSpace(raw)
 	if start := strings.IndexByte(s, '{'); start >= 0 {
 		if end := strings.LastIndexByte(s, '}'); end > start {
 			s = s[start : end+1]
 		}
 	}
-	var res model.KiroshiScanResult
+	var res model.OptiScanResult
 	if err := json.Unmarshal([]byte(s), &res); err != nil {
-		return model.KiroshiScanResult{}, false
+		return model.OptiScanResult{}, false
 	}
 	if strings.TrimSpace(res.EntityName) == "" && strings.TrimSpace(res.Summary) == "" {
-		return model.KiroshiScanResult{}, false
+		return model.OptiScanResult{}, false
 	}
 	return res, true
 }
 
-func (a *Analyzer) localImageInspect(raw []byte, mimeType, hint, locale string) model.KiroshiScanResult {
+func (a *Analyzer) localImageInspect(raw []byte, mimeType, hint, locale string) model.OptiScanResult {
 	zh := isChinese(locale)
 	cfg, format, cfgErr := image.DecodeConfig(bytes.NewReader(raw))
 	sum := sha256.Sum256(raw)
@@ -461,45 +461,45 @@ func (a *Analyzer) localImageInspect(raw []byte, mimeType, hint, locale string) 
 	detectedParts = append(detectedParts, metaNotes...)
 	detectedText := strings.Join(detectedParts, " | ")
 
-	var specs []model.KiroshiScanSpec
+	var specs []model.OptiScanSpec
 	if cfgErr == nil && cfg.Width > 0 && cfg.Height > 0 {
 		if zh {
 			specs = append(specs,
-				model.KiroshiScanSpec{Label: "分辨率", Value: fmt.Sprintf("%d × %d (%s)", cfg.Width, cfg.Height, aspectLabel(cfg.Width, cfg.Height))},
-				model.KiroshiScanSpec{Label: "图像格式", Value: strings.ToUpper(format) + " (" + mimeType + ")"},
+				model.OptiScanSpec{Label: "分辨率", Value: fmt.Sprintf("%d × %d (%s)", cfg.Width, cfg.Height, aspectLabel(cfg.Width, cfg.Height))},
+				model.OptiScanSpec{Label: "图像格式", Value: strings.ToUpper(format) + " (" + mimeType + ")"},
 			)
 		} else {
 			specs = append(specs,
-				model.KiroshiScanSpec{Label: "Resolution", Value: fmt.Sprintf("%d × %d (%s)", cfg.Width, cfg.Height, aspectLabel(cfg.Width, cfg.Height))},
-				model.KiroshiScanSpec{Label: "Format", Value: strings.ToUpper(format) + " (" + mimeType + ")"},
+				model.OptiScanSpec{Label: "Resolution", Value: fmt.Sprintf("%d × %d (%s)", cfg.Width, cfg.Height, aspectLabel(cfg.Width, cfg.Height))},
+				model.OptiScanSpec{Label: "Format", Value: strings.ToUpper(format) + " (" + mimeType + ")"},
 			)
 		}
 	} else {
 		if zh {
-			specs = append(specs, model.KiroshiScanSpec{Label: "载荷类型", Value: mimeType})
+			specs = append(specs, model.OptiScanSpec{Label: "载荷类型", Value: mimeType})
 		} else {
-			specs = append(specs, model.KiroshiScanSpec{Label: "Payload Type", Value: mimeType})
+			specs = append(specs, model.OptiScanSpec{Label: "Payload Type", Value: mimeType})
 		}
 	}
 
 	if zh {
-		specs = append(specs, model.KiroshiScanSpec{Label: "体积 / 指纹", Value: fmt.Sprintf("%.1f KB · sha256:%s", float64(len(raw))/1024.0, shortHash)})
+		specs = append(specs, model.OptiScanSpec{Label: "体积 / 指纹", Value: fmt.Sprintf("%.1f KB · sha256:%s", float64(len(raw))/1024.0, shortHash)})
 	} else {
-		specs = append(specs, model.KiroshiScanSpec{Label: "Size / Digest", Value: fmt.Sprintf("%.1f KB · sha256:%s", float64(len(raw))/1024.0, shortHash)})
+		specs = append(specs, model.OptiScanSpec{Label: "Size / Digest", Value: fmt.Sprintf("%.1f KB · sha256:%s", float64(len(raw))/1024.0, shortHash)})
 	}
 
 	if avgHex != "" {
 		if zh {
-			specs = append(specs, model.KiroshiScanSpec{Label: "主色调 / 亮度", Value: fmt.Sprintf("%s (%s)", avgHex, lumaLabel)})
+			specs = append(specs, model.OptiScanSpec{Label: "主色调 / 亮度", Value: fmt.Sprintf("%s (%s)", avgHex, lumaLabel)})
 		} else {
-			specs = append(specs, model.KiroshiScanSpec{Label: "Dominant Tone", Value: fmt.Sprintf("%s (%s)", avgHex, lumaLabel)})
+			specs = append(specs, model.OptiScanSpec{Label: "Dominant Tone", Value: fmt.Sprintf("%s (%s)", avgHex, lumaLabel)})
 		}
 	}
 	if len(metaNotes) > 0 {
 		if zh {
-			specs = append(specs, model.KiroshiScanSpec{Label: "嵌入元数据", Value: strings.Join(metaNotes, "; ")})
+			specs = append(specs, model.OptiScanSpec{Label: "嵌入元数据", Value: strings.Join(metaNotes, "; ")})
 		} else {
-			specs = append(specs, model.KiroshiScanSpec{Label: "Embedded Metadata", Value: strings.Join(metaNotes, "; ")})
+			specs = append(specs, model.OptiScanSpec{Label: "Embedded Metadata", Value: strings.Join(metaNotes, "; ")})
 		}
 	}
 
@@ -554,7 +554,7 @@ func (a *Analyzer) localImageInspect(raw []byte, mimeType, hint, locale string) 
 		}
 	}
 
-	return model.KiroshiScanResult{
+	return model.OptiScanResult{
 		EntityName:       entityName,
 		Category:         category,
 		Confidence:       confidence,
@@ -567,14 +567,14 @@ func (a *Analyzer) localImageInspect(raw []byte, mimeType, hint, locale string) 
 	}
 }
 
-func finalizeResult(res model.KiroshiScanResult) model.KiroshiScanResult {
+func finalizeResult(res model.OptiScanResult) model.OptiScanResult {
 	if res.ID == "" {
 		res.ID = newScanID()
 	}
 	res.Summary, _ = capsule.RedactText(res.Summary)
 	res.DetectedText, _ = capsule.RedactText(res.DetectedText)
 	if res.Specs == nil {
-		res.Specs = []model.KiroshiScanSpec{}
+		res.Specs = []model.OptiScanSpec{}
 	}
 	for i := range res.Specs {
 		res.Specs[i].Value, _ = capsule.RedactText(res.Specs[i].Value)

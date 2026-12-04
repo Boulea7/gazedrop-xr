@@ -219,7 +219,7 @@ func TestMCPStdioAllFiveToolsRoundTrip(t *testing.T) {
 		t.Fatalf("gazedrop_scan_analyze returned isError=true: %+v", scanMap)
 	}
 	scanText := scanMap["content"].([]any)[0].(map[string]any)["text"].(string)
-	var scanRes model.KiroshiScanResult
+	var scanRes model.OptiScanResult
 	if err := json.Unmarshal([]byte(scanText), &scanRes); err != nil {
 		t.Fatalf("decode scan result failed: %v (%s)", err, scanText)
 	}

@@ -148,26 +148,26 @@ message InboxItem {
   string decided_at = 16;
 }
 
-// Kiroshi Optical World/Object Background Scanner
-message KiroshiScanRequest {
+// OptiScan Optical World/Object Background Scanner
+message OptiScanRequest {
   string image_base64 = 1;
   string image_path = 2;
   string hint = 3;
   string locale = 4; // zh-CN | en
 }
 
-message KiroshiScanSpec {
+message OptiScanSpec {
   string label = 1;
   string value = 2;
 }
 
-message KiroshiScanResult {
+message OptiScanResult {
   string id = 1;
   string entity_name = 2;
   string category = 3;
   double confidence = 4;
   string summary = 5;
-  repeated KiroshiScanSpec specs = 6;
+  repeated OptiScanSpec specs = 6;
   repeated string lore_tags = 7;
   string detected_text = 8;
   repeated string suggested_actions = 9;

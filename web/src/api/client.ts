@@ -4,7 +4,7 @@ import type {
   ContextCapsule,
   GazeSession,
   InboxItem,
-  KiroshiScanResult,
+  OptiScanResult,
   PeersSnapshot,
   TransferRecord,
   WsEnvelope,
@@ -261,8 +261,8 @@ export class GazeDropDaemonClient {
     image_base64: string
     hint?: string
     locale?: string
-  }): Promise<KiroshiScanResult> {
-    return this.requestJson<KiroshiScanResult>('/api/v1/scan/analyze', {
+  }): Promise<OptiScanResult> {
+    return this.requestJson<OptiScanResult>('/api/v1/scan/analyze', {
       method: 'POST',
       body: JSON.stringify(params),
     })

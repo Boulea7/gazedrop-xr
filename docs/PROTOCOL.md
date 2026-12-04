@@ -23,7 +23,7 @@ GazeDrop XR separates network traffic into two strictly enforced trust planes:
    - Exposes public presence (`GET /api/v1/health`, `GET /api/v1/self`, `POST /api/v1/peers/announce`), ephemeral X25519 Gaze-Lock handshakes (`POST /api/v1/handshake/{init,confirm}`), verified file/clipboard uploads (`POST /api/v1/transfers/*`), and untrusted Context Capsule intake (`POST /api/v1/capsules/receive`).
    - The PICO Space Pro headset connects to a companion Mac/Linux/Windows `gazedropd` via `127.0.0.1:9499` (e.g., over USB or wireless `adb reverse tcp:9499 tcp:9499`) and MAY host an optional direct LAN receiver on `:9498` so it never collides with `adb reverse tcp:9499`.
 2. **Local Control Plane (`127.0.0.1:9499` / `[::1]:9499`)**:
-   - Governs sensitive host actions: peer topology & WebSocket telemetry (`GET /ws`, `GET /api/v1/peers`), initiating/revoking sessions, outbound file/clipboard/capsule beaming, workspace packing, **Inbox Consent Gate inspection & approval/rejection**, and **Kiroshi Optical Scan analysis**.
+   - Governs sensitive host actions: peer topology & WebSocket telemetry (`GET /ws`, `GET /api/v1/peers`), initiating/revoking sessions, outbound file/clipboard/capsule beaming, workspace packing, **Inbox Consent Gate inspection & approval/rejection**, and **OptiScan Optical Scan analysis**.
    - Every local-control endpoint requires a loopback connection and loopback Host. The daemon returns `403 Forbidden` to remote callers, including holders of the former control token. An SSH local forward can carry owner traffic to loopback.
    - A P2P X25519 `session_token` MUST NEVER grant access to local-control endpoints.
 
@@ -135,7 +135,7 @@ TXT entries MUST use `key=value` UTF-8 strings. Decoders MUST normalize keys to 
 
 ## 3. Mutual Gaze-Lock X25519 ECDH & Cyber-Sigil Derivation
 
-When Peer A initiates a Gaze-Lock (e.g., 1.0s Kiroshi dwell ring or manual peer selection) against Peer B, both peers establish an ephemeral authenticated session with a mutually verifiable 4-symbol visual **Cyber-Sigil**.
+When Peer A initiates a Gaze-Lock (e.g., 1.0s OptiScan dwell ring or manual peer selection) against Peer B, both peers establish an ephemeral authenticated session with a mutually verifiable 4-symbol visual **Cyber-Sigil**.
 
 ### 3.1 Handshake Exchange
 
@@ -406,7 +406,7 @@ The owner's inbox identifies these entries with `purpose: "text_excerpt"` and ke
 
 ---
 
-## 7. Kiroshi Optical World / Object Scan API
+## 7. OptiScan Optical World / Object Scan API
 
 `POST /api/v1/scan/analyze` provides local-control optical inspection for PICO Space Pro passthrough captures, CLI images, and MCP tool calls.
 
@@ -414,7 +414,7 @@ The owner's inbox identifies these entries with `purpose: "text_excerpt"` and ke
 
 - **Scope**: Local control ONLY (`requireLocalControl`; non-loopback requests MUST return `403 Forbidden`).
 - **Limits**: Request body capped at `24 MiB`; decoded image payload capped at `16 MiB` (`16,777,216` bytes).
-- **Request (`KiroshiScanRequest`)**:
+- **Request (`OptiScanRequest`)**:
   ```json
   {
     "image_base64": "data:image/png;base64,iVBORw0KGgo...",
@@ -425,7 +425,7 @@ The owner's inbox identifies these entries with `purpose: "text_excerpt"` and ke
   ```
   - At least one of `image_base64` (raw standard/unpadded Base64 or `data:<mime>;base64,...` URI) or `image_path` MUST be provided.
   - Invalid JSON, missing image source, malformed Base64, 0-byte payload, non-existent `image_path`, directory `image_path`, empty file, or payload exceeding `16 MiB` MUST return `400 Bad Request`.
-- **Response (`200 OK`, `KiroshiScanResult`)**:
+- **Response (`200 OK`, `OptiScanResult`)**:
   ```json
   {
     "id": "scan-a1b2c3d4e5f6",
@@ -509,7 +509,7 @@ The owner's inbox identifies these entries with `purpose: "text_excerpt"` and ke
 | `GET /api/v1/inbox` | `200` | `{ items, pending_count }` (supports `?status=pending_approval\|saved\|dispatched\|rejected`) |
 | `POST /api/v1/inbox/{id}/approve` | `200` | `{ action?: "save"\|"dispatch", target_agent? }` -> `InboxItem` |
 | `POST /api/v1/inbox/{id}/reject` | `200` | `{ reason? }` -> `InboxItem` |
-| `POST /api/v1/scan/analyze` | `200` | Kiroshi optical analysis -> `KiroshiScanResult` |
+| `POST /api/v1/scan/analyze` | `200` | OptiScan optical analysis -> `OptiScanResult` |
 
 ### 8.3 WebSocket Event Stream (`GET /ws`)
 
@@ -522,7 +522,7 @@ All messages use the `WsEvent` JSON envelope (`{ "type": string, "timestamp": RF
 | `gaze_lock.pending` / `gaze_lock.established` / `gaze_lock.closed` | `GazeSession` across handshake init, confirm, and revocation |
 | `transfer.started` / `transfer.progress` / `transfer.completed` / `transfer.failed` | `TransferRecord` with the local ID and byte counts. Stream progress is throttled to 100 ms intervals with a final outbound byte update. `transfer.completed` can carry `pending_approval`. Read `status` and `recipient_decision` for the outcome. |
 | `inbox.pending_approval` / `inbox.approved` / `inbox.dispatched` / `inbox.rejected` | `InboxItem` driving the `+40dp Z` Holographic Consent Gate |
-| `scan.completed` | `KiroshiScanResult` emitted upon successful `POST /api/v1/scan/analyze` |
+| `scan.completed` | `OptiScanResult` emitted upon successful `POST /api/v1/scan/analyze` |
 
 ---
 
@@ -539,7 +539,7 @@ All messages use the `WsEvent` JSON envelope (`{ "type": string, "timestamp": RF
 | `gazedrop_send_context` | `POST /api/v1/beam/capsule` | Pack redacted `.agctx.json` capsule & beam to peer Consent Gate |
 | `gazedrop_inbox_list` | `GET /api/v1/inbox` | Inspect pending/approved/dispatched/rejected inbox items |
 | `gazedrop_approve_dispatch` | `POST /api/v1/inbox/{id}/{approve,reject}` | Explicit receiver consent decision (`save`, `dispatch`, or `reject`) |
-| `gazedrop_scan_analyze` | `POST /api/v1/scan/analyze` | Kiroshi optical analysis on base64 frame or local image path |
+| `gazedrop_scan_analyze` | `POST /api/v1/scan/analyze` | OptiScan optical analysis on base64 frame or local image path |
 
 ### 9.2 Cross-App Deep Links (`gazedrop://beam`)
 
@@ -549,7 +549,7 @@ The PICO OS 6 app (`dev.gazedrop.xr`) registers the custom URI scheme:
 gazedrop://beam?peer=<peer_id_or_name>&host=<optional_lan_ip>&name=<optional_display_name>&kind=<optional_device_kind>&addr=<optional_host_port>
 ```
 
-Used by companion spatial tools (such as NetSight MR's Kiroshi Optics Scanner) to jump directly into GazeDrop XR with the target LAN peer pre-selected on the Sophon Radar.
+Used by companion spatial tools (such as NetSight MR's Cyber Optics scanner) to jump directly into GazeDrop XR with the target LAN peer pre-selected on the Sophon Radar.
 
 ---
 
@@ -561,7 +561,7 @@ Used by companion spatial tools (such as NetSight MR's Kiroshi Optics Scanner) t
 | **Low-Order Curve Point Attack** | RFC 7748 all-zero shared secrets are unconditionally rejected by both initiator and responder before key derivation. |
 | **Session Token Theft / Replay / Expiry** | Tokens are 256-bit domain-separated HMACs verified in constant time, excluded from all JSON/WS serialization (`json:"-"`), strictly bounded by `[30s, 900s]` TTL, and immediately revocable. |
 | **Unauthorized Remote Code Execution** | Inbound Context Capsules can NEVER write to `~/.gazedrop/inbox/` or launch an Agent without explicit local-control approval; remote peers get `403 Forbidden` on `/api/v1/inbox/*`; default `--dispatch-exec=false` stages only; `--dispatch-exec=true` uses allowlisted discrete `argv` with no shell. |
-| **Accidental Credential / Secret Leakage** | Dual-sided `SanitizeCapsule` (sender + receiver) scrubs PEM keys, major cloud/AI/GitHub/JWT/Bearer tokens, and filters `.env`/key/SSH/AWS files; `PackWorkspace` enforces `baseDir` containment and skips binary files; `KiroshiScanResult` redacts secrets in metadata/OCR output. |
+| **Accidental Credential / Secret Leakage** | Dual-sided `SanitizeCapsule` (sender + receiver) scrubs PEM keys, major cloud/AI/GitHub/JWT/Bearer tokens, and filters `.env`/key/SSH/AWS files; `PackWorkspace` enforces `baseDir` containment and skips binary files; `OptiScanResult` redacts secrets in metadata/OCR output. |
 | **Filesystem Traversal & Clobbering** | `SanitizeFilename` strips traversal segments, control chars, and leading dots; uploads verify SHA-256 in `0o600` staging files before collision-safe moves into `~/Downloads/GazeDrop/`. |
 | **Transport Confidentiality Scope** | GazeDrop v1 is designed for trusted local LANs and loopback `adb reverse` tunnels. Because LAN HTTP payloads are authenticated via X25519-derived session tokens rather than TLS-encrypted on the wire, deployments spanning untrusted or shared public networks SHOULD wrap peer links in TLS or an encrypted mesh (e.g., WireGuard/Tailscale). |
 

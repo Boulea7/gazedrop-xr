@@ -1257,7 +1257,7 @@ func (s *Server) handleRejectInbox(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleScanAnalyze(w http.ResponseWriter, r *http.Request) {
-	var req model.KiroshiScanRequest
+	var req model.OptiScanRequest
 	if err := json.NewDecoder(io.LimitReader(r.Body, 24<<20)).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid scan analyze JSON: "+err.Error())
 		return
