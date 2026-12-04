@@ -196,7 +196,11 @@ export class GazeDropDaemonClient {
     })
   }
 
-  async rejectInbox(id: string, reason = 'Rejected in WebSpatial UI'): Promise<InboxItem> {
+  // C-T42: the Web companion no longer sends a hardcoded English rejection
+  // reason. The daemon stores the reason verbatim and does not localize it, so
+  // the locale-neutral empty string is the contract-safe default; callers with
+  // a localized reason may still pass one explicitly.
+  async rejectInbox(id: string, reason = ''): Promise<InboxItem> {
     return this.requestJson<InboxItem>(`/api/v1/inbox/${encodeURIComponent(id)}/reject`, {
       method: 'POST',
       body: JSON.stringify({ reason }),

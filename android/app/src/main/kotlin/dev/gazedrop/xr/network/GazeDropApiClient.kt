@@ -557,7 +557,10 @@ class GazeDropApiClient(
     suspend fun rejectInboxItem(
         companionUrl: String,
         itemId: String,
-        reason: String = "Rejected on Space Pro HUD",
+        // C-T42: no hardcoded English reason in a zh environment. The daemon
+        // stores the reason verbatim and does not localize it; the empty string
+        // is the locale-neutral default, and callers may pass a localized one.
+        reason: String = "",
     ): Result<InboxItem> = withContext(Dispatchers.IO) {
         runCatching {
             val url = "${companionUrl.trimEnd('/')}/api/v1/inbox/$itemId/reject"
