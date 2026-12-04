@@ -123,7 +123,8 @@ internal fun SharingWindow(
                             .selectable(selected = selected, role = Role.Tab, onClick = { tab = item }).padding(horizontal = 15.dp),
                             contentAlignment = Alignment.Center) {
                             Text(text = text, color = if (selected) Colors.Ink else Colors.Secondary,
-                                fontSize = 16.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
+                                fontSize = 16.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -158,14 +159,14 @@ internal fun SharingWindow(
                     }
                 }
                 if (count > 0 && tab != SharingTab.INBOX) {
-                    FileAction(locale.text("查看 $count 个接收请求", "Review incoming requests ($count)"),
+                    FileAction(locale.text("查看 $count 个接收请求", "Review requests ($count)"),
                         { tab = SharingTab.INBOX })
                 }
                 if (count == 0 && tab != SharingTab.INBOX) {
                     if (state.incomingProgress.isNotEmpty()) {
-                        FileAction(locale.text("查看正在接收的文件", "View incoming transfer"), { tab = SharingTab.INBOX })
+                        FileAction(locale.text("查看正在接收的文件", "View incoming"), { tab = SharingTab.INBOX })
                     } else if (pairingToReview) {
-                        FileAction(locale.text("查看对方的配对码", "View incoming pairing code"), { tab = SharingTab.INBOX })
+                        FileAction(locale.text("查看对方的配对码", "View pairing code"), { tab = SharingTab.INBOX })
                     }
                 }
                 when (tab) {
@@ -270,7 +271,7 @@ private fun SendPane(state: GazeDropUiState, controller: GazeDropController, vie
                         DetailText(locale.text("已核对接收设备", "Recipient verified"), Colors.Accent)
                     }
                     if (receiver?.source == "local_invitation") {
-                        FileAction(locale.text("记住本机连接", "Remember this connection"), controller::rememberLocalTunnel)
+                        FileAction(locale.text("记住本机连接", "Remember connection"), controller::rememberLocalTunnel)
                     }
                 } else {
                     PairingCode(session.sigil, session.sigilSymbols, session.sigilNames, locale)

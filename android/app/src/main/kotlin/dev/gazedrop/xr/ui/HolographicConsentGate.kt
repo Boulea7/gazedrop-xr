@@ -2,6 +2,7 @@ package dev.gazedrop.xr.ui
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -20,6 +21,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsPropertyReceiver
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -55,6 +57,20 @@ internal fun fileActionTone(enabled: Boolean, primary: Boolean): ActionTone = wh
  */
 internal fun fileActionHighlighted(enabled: Boolean, focused: Boolean, hovered: Boolean): Boolean =
     enabled && (focused || hovered)
+
+/** Layout of the accept/decline pair for a given card content width and font scale (T23). */
+internal enum class ConsentButtonLayout { EQUAL_ROW, STACKED }
+
+/**
+ * At narrow widths (e.g. a 390dp window at fontScale 1.2) two equal buttons
+ * would force the labels onto two lines or ellipsize the primary action. Below
+ * the budget the pair stacks full-width so every label stays on one line.
+ */
+internal fun consentButtonLayout(availableWidthDp: Float, fontScale: Float = 1f): ConsentButtonLayout {
+    val twoButtonsMinimumDp = 2f * 150f * fontScale + GazeDropTokens.ActionSpacing.value
+    return if (availableWidthDp >= twoButtonsMinimumDp) ConsentButtonLayout.EQUAL_ROW
+    else ConsentButtonLayout.STACKED
+}
 
 @Composable
 internal fun FileAction(
@@ -97,8 +113,10 @@ internal fun FileAction(
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
     ) {
         if (icon != null) Glyph(icon, 18.dp, ink)
+        // T23: button labels stay on one line and ellipsize instead of wrapping
+        // into an uneven second line in narrow windows or at large font scale.
         Text(text = label, color = ink, fontSize = 16.sp, fontWeight = FontWeight.Medium,
-            maxLines = 2, overflow = TextOverflow.Ellipsis)
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -143,14 +161,28 @@ internal fun IncomingRequest(
             PairingCode(item.sigil, item.sigilSymbols, item.sigilNames, locale)
         }
         DetailText(locale.text("请先与发送方核对配对码。", "Check the pairing code with the sender."))
-        // T27: >=20dp gap and equal-width 64dp-min targets keep gaze/pinch from
-        // mis-triggering Decline vs Accept; Decline stays the low-emphasis action.
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(GazeDropTokens.ActionSpacing)) {
-            FileAction(locale.text("拒绝", "Decline"), onReject, enabled = !busy,
-                modifier = Modifier.weight(1f))
-            FileAction(locale.text("接受并保存", "Accept and save"), onSave,
-                primary = true, enabled = !busy && item.sigil.isNotBlank(), icon = R.drawable.gd_check_circle,
-                modifier = Modifier.weight(1f))
+        // T27: >=20dp gap and 64dp-min targets keep gaze/pinch from mis-triggering
+        // Decline vs Accept; Decline stays the low-emphasis action. T23: at narrow
+        // widths the pair stacks full-width so labels never wrap or truncate.
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val layout = consentButtonLayout(maxWidth.value, LocalDensity.current.fontScale)
+            if (layout == ConsentButtonLayout.EQUAL_ROW) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(GazeDropTokens.ActionSpacing)) {
+                    FileAction(locale.text("拒绝", "Decline"), onReject, enabled = !busy,
+                        modifier = Modifier.weight(1f))
+                    FileAction(locale.text("接受并保存", "Accept and save"), onSave,
+                        primary = true, enabled = !busy && item.sigil.isNotBlank(), icon = R.drawable.gd_check_circle,
+                        modifier = Modifier.weight(1f))
+                }
+            } else {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(GazeDropTokens.ActionSpacing)) {
+                    FileAction(locale.text("拒绝", "Decline"), onReject, enabled = !busy,
+                        modifier = Modifier.fillMaxWidth())
+                    FileAction(locale.text("接受并保存", "Accept and save"), onSave,
+                        primary = true, enabled = !busy && item.sigil.isNotBlank(), icon = R.drawable.gd_check_circle,
+                        modifier = Modifier.fillMaxWidth())
+                }
+            }
         }
     }
 }
