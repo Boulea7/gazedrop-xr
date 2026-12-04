@@ -22,23 +22,38 @@ object GazeDropTokens {
 }
 
 object GazeDropPalette {
-    val Paper = Color(0xFFFEFEFF)
-    val Inset = Color(0xFFF1F3F5)
-    val Selected = Color(0xFFE5EDF7)
-    val Ink = Color(0xFF18212C)
-    val Secondary = Color(0xFF4C5967)
-    val Line = Color(0xFFDBDFE4)
-    val Accent = Color(0xFF205B89)
-    val Error = Color(0xFF913C32)
+    // T24: semantic colors are aliases of the single-source GazeColorTokens
+    // (hex values mirrored with the Web T25 tokens and covered by
+    // ThemeTokenContrastTest). Keep these names so call sites stay stable.
+    val Paper = GazeColorTokens.Paper
+    val Inset = GazeColorTokens.Inset
+    val Selected = GazeColorTokens.Selected
+    val Ink = GazeColorTokens.Ink
+    val Secondary = GazeColorTokens.Secondary
+    val Muted = GazeColorTokens.Muted
+    val Line = GazeColorTokens.Line
+    val Accent = GazeColorTokens.Accent
+    val Error = GazeColorTokens.Danger
+    // T18/T30: phase status and count-badge colors.
+    val Success = GazeColorTokens.SuccessInk
+    val SuccessDeep = GazeColorTokens.SuccessDeep
+    val Waiting = GazeColorTokens.WaitingInk
+    val DangerInk = GazeColorTokens.DangerInk
+    val DangerSurface = GazeColorTokens.DangerBg
+    val CountBg = GazeColorTokens.CountBg
+    val CountInk = GazeColorTokens.CountInk
+    val MeterTrack = GazeColorTokens.MeterTrack
 
     val ToolbarGlass = Brush.linearGradient(listOf(Color(0xFAFFFFFF), Color(0xE8F3F6F9), Color(0xDEDCE5ED)))
     val Glass = Brush.linearGradient(listOf(Color.White, Color(0xFFF9FBFC), Color(0xFFEBF0F4)))
     val Well = Brush.linearGradient(listOf(Color(0xFFE5ECF1), Color(0xFFF2F5F7), Color(0xFFF8FAFB)))
     val SelectedGlass = Brush.linearGradient(listOf(Color(0xFFF2F9FF), Color(0xFFDCEAF4)))
-    val PrimaryGlass = Brush.linearGradient(listOf(Color(0xFF3C627C), Color(0xFF21435D), Color(0xFF15374F)))
+    val PrimaryGlass = Brush.linearGradient(
+        listOf(GazeColorTokens.PrimaryDeepStart, GazeColorTokens.PrimaryDeepMid, GazeColorTokens.PrimaryDeepEnd),
+    )
     val GlassEdge = Brush.linearGradient(0.0f to Color.White, 0.3f to Color(0xD6FFFFFF),
         0.64f to Color(0x35ACB9C5), 1.0f to Color(0x838F9EAA))
-    val PrimaryEdge = Brush.linearGradient(listOf(Color(0xFF809DAD), Color(0xFF3C627C), Color(0xFF223F53)))
+    val PrimaryEdge = Brush.linearGradient(listOf(Color(0xFF809DAD), GazeColorTokens.PrimaryDeepStart, GazeColorTokens.PrimaryDeepEnd))
 }
 
 internal fun Modifier.glassSurface(
