@@ -115,6 +115,8 @@ li.row, .incoming { border-bottom: 1px solid var(--line); }
 .pairing-tile svg { display: block; width: 100%; height: 100%; }
 .inbound-code { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 16px 18px; border-radius: 14px; background: var(--surface); margin: 12px 0; }
 .actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 16px; }
+.upload-actions { margin-top: 4px; }
+.cancel-upload { display: inline-flex; align-items: center; gap: 7px; }
 .matched { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; font-size: 15px; color: var(--secondary); margin-bottom: 16px; }
 .matched strong { font-family: "Apple Symbols", "Segoe UI Symbol", sans-serif; color: var(--ink); font-size: 20px; letter-spacing: .07em; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

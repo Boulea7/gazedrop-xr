@@ -10,6 +10,20 @@ import type {
 
 export const DEFAULT_DAEMON_URL = 'http://127.0.0.1:9499'
 
+// Thrown when an upload XHR is aborted by the user's cancel action. Callers
+// distinguish this from a network failure so the UI can return to a retryable
+// state without showing an error alert (T39).
+export class UploadAbortedError extends Error {
+  constructor() {
+    super('Upload cancelled')
+    this.name = 'UploadAbortedError'
+  }
+}
+
+export function isUploadAbortError(error: unknown): boolean {
+  return error instanceof UploadAbortedError || (error instanceof DOMException && error.name === 'AbortError')
+}
+
 function loopbackOrigin(address: string) {
   try {
     const url = new URL(address)
@@ -116,7 +130,7 @@ export class GazeDropDaemonClient {
     session_id?: string
     transfer_id?: string
     require_consent?: boolean
-  }, onUpload?: (loaded: number, total?: number) => void): Promise<TransferRecord> {
+  }, onUpload?: (loaded: number, total?: number) => void, signal?: AbortSignal): Promise<TransferRecord> {
     const form = new FormData()
     form.append('file', params.file)
     form.append('peer_id', params.peer_id)
@@ -126,15 +140,28 @@ export class GazeDropDaemonClient {
     if (onUpload && typeof XMLHttpRequest !== 'undefined') {
       const url = this.endpoint('/api/v1/beam/file')
       return new Promise((resolve, reject) => {
+        if (signal?.aborted) {
+          reject(new UploadAbortedError())
+          return
+        }
         const request = new XMLHttpRequest()
         request.open('POST', url)
         request.responseType = 'json'
         request.upload.onprogress = (event) => onUpload(event.loaded, event.lengthComputable ? event.total : undefined)
+        const detachSignal = () => signal?.removeEventListener('abort', onSignalAbort)
+        const onSignalAbort = () => {
+          // abort() fires the XHR 'abort' event, which rejects with UploadAbortedError.
+          try { request.abort() } catch { /* The request may already be done. */ }
+        }
+        signal?.addEventListener('abort', onSignalAbort, { once: true })
         request.onload = () => {
+          detachSignal()
           if (request.responseURL === url && request.status >= 200 && request.status < 300 && request.response) resolve(request.response)
           else reject(new Error('The local transfer request did not return a receipt.'))
         }
-        request.onerror = request.onabort = request.ontimeout = () => reject(new Error('Local transfer connection interrupted.'))
+        request.onerror = () => { detachSignal(); reject(new Error('Local transfer connection interrupted.')) }
+        request.ontimeout = () => { detachSignal(); reject(new Error('Local transfer request timed out.')) }
+        request.onabort = () => { detachSignal(); reject(new UploadAbortedError()) }
         request.send(form)
       })
     }

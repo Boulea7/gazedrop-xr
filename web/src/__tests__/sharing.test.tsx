@@ -2,7 +2,7 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { App } from '../App'
-import { GazeDropDaemonClient } from '../api/client'
+import { GazeDropDaemonClient, UploadAbortedError } from '../api/client'
 import type { GazeSession, IdentityCard, InboxItem, TransferRecord } from '../protocol/types'
 import { mergeTransfer, recordPhase } from '../transferState'
 import { pairingDescription, pairingText } from '../PairingCode'
@@ -153,6 +153,39 @@ describe('file sharing', () => {
     } finally { await page.close() }
   })
 
+  it('cancels an in-flight upload from the stop button and keeps the file ready to retry (T39)', async () => {
+    const page = await view()
+    try {
+      const beam = vi.mocked(page.client.beamFile)
+      beam.mockImplementation((_params, _progress, signal) => new Promise((_resolve, reject) => {
+        signal?.addEventListener('abort', () => reject(new UploadAbortedError()))
+      }))
+      await page.click('配对')
+      await page.click('配对码一致')
+      const input = page.node.querySelector<HTMLInputElement>('input[type=file]')!
+      Object.defineProperty(input, 'files', { value: [new File(['hello'], 'hello.txt')] })
+      await act(async () => { input.dispatchEvent(new Event('change', { bubbles: true })) })
+      await page.click('发送文件')
+
+      const stop = [...page.node.querySelectorAll('button')].find((el) => el.textContent === '取消发送')
+      expect(stop).toBeDefined()
+      await act(async () => { stop!.click() })
+      await vi.waitFor(() => expect(page.node.textContent).toContain('已取消本次发送'))
+
+      const sendAgain = [...page.node.querySelectorAll('button')].find((el) => el.textContent === '发送文件')
+      expect(sendAgain).toBeDefined()
+      expect((sendAgain as HTMLButtonElement).disabled).toBe(false)
+      expect(page.node.querySelector('.cancel-upload')).toBeNull()
+      expect(beam).toHaveBeenCalledTimes(1)
+
+      await page.click('发送文件')
+      expect(beam).toHaveBeenCalledTimes(2)
+      expect([...page.node.querySelectorAll('button')].some((el) => el.textContent === '取消发送')).toBe(true)
+    } finally {
+      await page.close()
+    }
+  })
+
   it('keeps an older immediate completed receipt distinct from a verified save, including across snapshots', () => {
     const final = { ...receipt, status: 'completed' }
     expect(recordPhase(final)).toBe('delivered')
@@ -201,7 +234,7 @@ describe('file sharing', () => {
       Object.defineProperty(input, 'files', { value: [file] })
       await act(async () => { input.dispatchEvent(new Event('change', { bubbles: true })) })
       await page.click('发送文件')
-      expect(page.client.beamFile).toHaveBeenCalledWith(expect.objectContaining({ file, peer_id: peer.peer_id, session_id: session.session_id, require_consent: true, transfer_id: expect.any(String) }), expect.any(Function))
+      expect(page.client.beamFile).toHaveBeenCalledWith(expect.objectContaining({ file, peer_id: peer.peer_id, session_id: session.session_id, require_consent: true, transfer_id: expect.any(String) }), expect.any(Function), expect.any(AbortSignal))
       expect(page.node.textContent).toContain('等待对方保存')
       expect(page.node.textContent).toContain('SHA-256 已核对')
       expect(page.node.querySelector('input[type=file]')).toBeNull()
@@ -224,7 +257,7 @@ describe('file sharing', () => {
       Object.defineProperty(input, 'files', { value: [new File(['hello'], receipt.filename)] })
       await act(async () => { input.dispatchEvent(new Event('change', { bubbles: true })) })
       await page.click('发送文件')
-      expect(page.client.beamFile).toHaveBeenCalledWith(expect.objectContaining({ require_consent: true }), expect.any(Function))
+      expect(page.client.beamFile).toHaveBeenCalledWith(expect.objectContaining({ require_consent: true }), expect.any(Function), expect.any(AbortSignal))
       expect(page.node.querySelector('.phase-name')?.textContent).toBe(expected)
       expect(Boolean(page.node.querySelector('.delivery-fact'))).toBe(checksum)
       expect(page.node.textContent).not.toContain('对方已保存')
