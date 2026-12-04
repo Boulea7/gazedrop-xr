@@ -32,6 +32,7 @@ func main() {
 		legacyPendingDir = flag.String("legacy-pending-dir", "", "Private absolute directory of exported legacy pending inbox capsules (reject only)")
 		webDir           = flag.String("web-dir", "", "Optional built companion web/dist directory for the loopback owner")
 		inboxDir         = flag.String("inbox-dir", "", "Directory for approved context capsules (default ~/.gazedrop/inbox)")
+		bundleDir        = flag.String("bundle-dir", "", "Directory for approved Context Bundle v2 archives and staging (default ~/.gazedrop/bundles)")
 		_                = flag.String("file-consent", "prompt", "Legacy option. Received files always require approval.")
 		syncClipboard    = flag.Bool("sync-clipboard", false, "Copy approved clipboard text to local OS clipboard")
 		dispatchExec     = flag.Bool("dispatch-exec", false, "Execute local AI Agent CLI automatically after explicit capsule dispatch approval")
@@ -104,6 +105,7 @@ func main() {
 		AvatarColor:      *avatarColor,
 		DownloadsDir:     *downloadsDir,
 		InboxDir:         *inboxDir,
+		BundleDir:        *bundleDir,
 		SyncClipboard:    *syncClipboard,
 		DispatchExec:     *dispatchExec,
 		DisableMDNS:      *noMDNS,

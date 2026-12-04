@@ -34,17 +34,25 @@ type FileDecisionHooks struct {
 // DispatchFunc optionally executes a local agent handoff after explicit receiver consent.
 type DispatchFunc func(ctx context.Context, agent, capsulePath, handoffPath string, cap model.ContextCapsule) (string, error)
 
+// BundleDispatchFunc executes a Bundle v2 seeded dispatch after explicit consent.
+// bundleDir is the approved Bundle directory; handoffPath and seedPromptPath are
+// rendered inside it. Implementations must honor the same staged/exec boundary
+// as the v1 dispatch path.
+type BundleDispatchFunc func(ctx context.Context, agent, bundleDir, handoffPath, seedPromptPath string) (string, error)
+
 // InboxOptions configures the Consent-Gated Inbox Manager.
 type InboxOptions struct {
-	LocalPeerID   string
-	InboxDir      string
-	DispatchExec  bool
-	Hub           *events.Hub
-	Notifier      *notify.Notifier
-	HTTPClient    *http.Client
-	FileHooks     FileDecisionHooks
-	DispatchFn    DispatchFunc
-	PairingActive func(string) bool
+	LocalPeerID      string
+	InboxDir         string
+	BundleDir        string
+	DispatchExec     bool
+	Hub              *events.Hub
+	Notifier         *notify.Notifier
+	HTTPClient       *http.Client
+	FileHooks        FileDecisionHooks
+	DispatchFn       DispatchFunc
+	BundleDispatchFn BundleDispatchFunc
+	PairingActive    func(string) bool
 }
 
 // ApproveOptions specifies the explicit receiver decision on a pending inbox item.
@@ -70,6 +78,9 @@ func NewInboxManager(opts InboxOptions) *InboxManager {
 	home, _ := os.UserHomeDir()
 	if strings.TrimSpace(opts.InboxDir) == "" {
 		opts.InboxDir = filepath.Join(home, ".gazedrop", "inbox")
+	}
+	if strings.TrimSpace(opts.BundleDir) == "" {
+		opts.BundleDir = filepath.Join(home, ".gazedrop", "bundles")
 	}
 	client := opts.HTTPClient
 	if client == nil {
@@ -210,6 +221,19 @@ func (m *InboxManager) Approve(ctx context.Context, itemID string, opts ApproveO
 		}
 		return item, err
 	}
+	if ptr.Kind == model.BundleKind || ptr.Bundle != nil {
+		if ptr.Status != "pending_approval" {
+			item := *ptr
+			m.mu.Unlock()
+			if item.Status == "saved" && action == "save" {
+				return item, nil
+			}
+			return item, fmt.Errorf("inbox item already decided (status=%s)", item.Status)
+		}
+		item := *ptr
+		m.mu.Unlock()
+		return m.approveBundle(ctx, item, opts)
+	}
 	if ptr.RejectOnly {
 		m.mu.Unlock()
 		return model.InboxItem{}, ErrLegacyApproval
@@ -327,6 +351,11 @@ func (m *InboxManager) Reject(itemID, reason string) (model.InboxItem, error) {
 			m.publish("inbox.rejected", item)
 		}
 		return item, err
+	}
+	if ptr.Kind == model.BundleKind || ptr.Bundle != nil {
+		item := *ptr
+		m.mu.Unlock()
+		return m.rejectBundle(item, reason)
 	}
 	if ptr.Status != "pending_approval" {
 		item := *ptr
