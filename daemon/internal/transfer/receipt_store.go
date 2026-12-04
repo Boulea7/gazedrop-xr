@@ -100,6 +100,12 @@ func identityField(s string) bool {
 		strings.IndexFunc(s, func(c rune) bool { return c < 0x20 || c == 0x7f }) < 0
 }
 
+// senderLabel canonicalizes a peer display name for the receiver journal.
+// Control and format runes are dropped, surrounding whitespace is trimmed and
+// the result is capped at 128 runes. Trimming runs again after the cap so a
+// cut whose 128th rune is whitespace cannot leave a trailing space; the
+// returned label is therefore idempotent under senderLabel and passes the
+// self-consistency check in storedReceipt.validate.
 func senderLabel(raw string) string {
 	var b strings.Builder
 	for _, c := range raw {
@@ -110,8 +116,11 @@ func senderLabel(raw string) string {
 			break
 		}
 	}
-	name := []rune(strings.TrimSpace(b.String()))
-	return string(name[:min(len(name), 128)])
+	name := strings.TrimSpace(b.String())
+	if runes := []rune(name); len(runes) > 128 {
+		name = strings.TrimSpace(string(runes[:128]))
+	}
+	return name
 }
 
 func (m *Manager) receiptAuthorization(p ReceiveParams) receiptAuthorization {
