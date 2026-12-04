@@ -120,6 +120,7 @@ internal fun TransferReceiptCard(
     verified: Boolean = false,
     onCheckReceipt: (() -> Unit)? = null,
     onRetrySend: (() -> Unit)? = null,
+    onCancelUpload: (() -> Unit)? = null,
 ) {
     val uploading = progress.phase == DeliveryPhase.TRANSFERRING
     val written = progress.bytesSent?.takeIf { uploading && it >= 0 }
@@ -169,6 +170,18 @@ internal fun TransferReceiptCard(
             }
         }
         ReceiptCardActionRow(progress, locale, verified, onCheckReceipt, onRetrySend)
+        // T38: while the upload is active the card offers the stop action;
+        // the controller seam (B T37 cancelActiveTransfer) aborts the call and
+        // parks the delivery in a retryable cancelled state that T20's retry
+        // button then picks up.
+        if (receiptCancelAvailable(progress) && onCancelUpload != null) {
+            FileAction(
+                label = locale.text("取消发送", "Cancel send"),
+                onClick = onCancelUpload,
+                icon = R.drawable.gd_x,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
     }
 }
 
