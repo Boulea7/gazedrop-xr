@@ -23,6 +23,7 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import okhttp3.Call
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
@@ -289,6 +290,7 @@ class GazeDropApiClient(
         requireConsent: Boolean,
         openInputStream: () -> InputStream,
         onProgress: (bytesSent: Long, totalBytes: Long, speedBytesPerSecond: Double) -> Unit,
+        onCallReady: (Call) -> Unit = {},
     ): Result<TransferRecord> = withContext(Dispatchers.IO) {
         runCatching {
             val url = "${targetBaseUrl.trimEnd('/')}/api/v1/transfers/upload"
@@ -344,7 +346,12 @@ class GazeDropApiClient(
             reqBuilder.header("Authorization", "Bearer ${session.sessionToken}")
                 .header("X-GazeDrop-Require-Consent", "true")
 
-            http.newCall(reqBuilder.build()).execute().use { resp ->
+            // T37/M3: expose the live OkHttp call so the controller can cancel it immediately
+            // (closing the socket) when the user stops the transfer; coroutine cancellation alone
+            // cannot interrupt the blocking execute()/streaming write.
+            val call = http.newCall(reqBuilder.build())
+            onCallReady(call)
+            call.execute().use { resp ->
                 if (!resp.isSuccessful) throw IOException("Upload failed (HTTP ${resp.code})")
                 FileTransferWire.verifiedReceipt(resp.receiptObject(), sha256, totalBytes, session.sessionId)
             }

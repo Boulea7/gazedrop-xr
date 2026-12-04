@@ -9,11 +9,19 @@ import java.util.concurrent.TimeUnit
 /** Reservations cover simultaneous uploads and verified files still waiting for a decision. */
 internal class IncomingFileStaging(
     private val directory: File,
-    private val maxBytes: Long = 2L shl 30,
-    private val maxEntries: Int = 64,
+    private val maxBytes: Long = DEFAULT_MAX_BYTES,
+    private val maxEntries: Int = DEFAULT_MAX_ENTRIES,
 ) {
     private val reservations = mutableMapOf<File, Long>()
     private val managedName = Regex("incoming-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\\.part")
+
+    companion object {
+        /** T40 capacity budget: at most 64 undecided/in-flight inbound entries. */
+        internal const val DEFAULT_MAX_ENTRIES = 64
+
+        /** T40 capacity budget: at most 2 GiB of staged inbound bytes. */
+        internal const val DEFAULT_MAX_BYTES: Long = 2L shl 30
+    }
 
     @Synchronized
     fun reserve(size: Long): File? {
