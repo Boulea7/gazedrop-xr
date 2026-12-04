@@ -4,6 +4,9 @@ import android.content.Context
 import android.net.Uri
 import android.os.Build
 import dev.gazedrop.xr.crypto.FileSizeLimitExceeded
+import dev.gazedrop.xr.crypto.SharedPreferencesTrustPersistence
+import dev.gazedrop.xr.crypto.TrustStore
+import dev.gazedrop.xr.crypto.TrustedPeer
 import dev.gazedrop.xr.crypto.X25519CyberSigil
 import dev.gazedrop.xr.model.AppLocale
 import dev.gazedrop.xr.model.DaemonConnectionState
@@ -142,6 +145,11 @@ object RadarLayoutEngine {
 class GazeDropController private constructor(context: Context) {
     private val appContext = context.applicationContext
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    // T14: persistent pinning trust store; T15's device list collects trustedPeers to render
+    // offline remembered rows and its forget menu calls forgetTrustedPeer/forgetLocalTunnel.
+    private val trustStore = TrustStore(SharedPreferencesTrustPersistence(prefs))
+    private val _trustedPeers = MutableStateFlow(trustStore.peers())
+    val trustedPeers: StateFlow<List<TrustedPeer>> = _trustedPeers.asStateFlow()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val api = GazeDropApiClient()
     private val media = LocalMediaProvider(appContext)
@@ -307,12 +315,28 @@ class GazeDropController private constructor(context: Context) {
         if (peer.source != "local_invitation" || session.sessionId != cur.confirmedSessionId ||
             session.peerId != peer.peerId || !session.isCurrent()) return
         // Save only the loopback destination. The next launch performs a new verified handshake.
-        savedTunnel = peer.copy(source = "saved_tunnel", displayName = session.peerName)
+        val saved = peer.copy(source = "saved_tunnel", displayName = session.peerName)
+        savedTunnel = saved
         invitedPeer = null
         prefs.edit().putString("tunnel_peer_id", peer.peerId).putInt("tunnel_port", peer.port)
             .putString("tunnel_name", session.peerName).apply()
+        // T14: pin the remembered peer so it survives restart and T15 can render an offline row.
+        trustStore.pinIdentity(saved.peerId, saved.displayName, saved.deviceKind)
+        _trustedPeers.value = trustStore.peers()
         _state.update { it.copy(savedTunnelPeerId = peer.peerId) }
         updatePeers()
+    }
+
+    /** T14/T15 seam: pin any selected peer after the four-symbol confirmation (TOFU). */
+    fun rememberTrustedPeer(peer: IdentityCard): TrustedPeer {
+        val pinned = trustStore.pinIdentity(peer.peerId, peer.displayName, peer.deviceKind)
+        _trustedPeers.value = trustStore.peers()
+        return pinned
+    }
+
+    /** T14/T15 seam: forget a pinned peer (device menu "Forget this connection"). */
+    fun forgetTrustedPeer(peerId: String) {
+        if (trustStore.revoke(peerId)) _trustedPeers.value = trustStore.peers()
     }
 
     fun forgetLocalTunnel() {
@@ -322,6 +346,8 @@ class GazeDropController private constructor(context: Context) {
         savedTunnel = null
         if (invitedPeer?.peerId == peer.peerId) invitedPeer = null
         prefs.edit().remove("tunnel_peer_id").remove("tunnel_port").remove("tunnel_name").apply()
+        trustStore.revoke(peer.peerId)
+        _trustedPeers.value = trustStore.peers()
         _state.update { it.copy(savedTunnelPeerId = null) }
         updatePeers()
     }
