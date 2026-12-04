@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -261,8 +262,25 @@ private fun SendPane(state: GazeDropUiState, controller: GazeDropController, vie
                 PeerListPresentation.CONTENT -> Column(Modifier.fillMaxWidth().heightIn(max = 230.dp)
                     .verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     state.peers.forEach { peer ->
-                        PeerRow(peer, locale, selected = peer.peer.peerId == state.selectedPeerId,
-                            onSelect = { controller.selectPeer(peer.peer.peerId) })
+                        val menuActions = peerRowActions(peer, state.confirmedSessionId)
+                        PeerRow(
+                            peer, locale,
+                            selected = peer.peer.peerId == state.selectedPeerId,
+                            menuActions = menuActions,
+                            onMenuAction = { action ->
+                                when (action) {
+                                    PeerRowAction.FORGET_CONNECTION -> {
+                                        controller.selectPeer(peer.peer.peerId)
+                                        controller.forgetLocalTunnel()
+                                    }
+                                    PeerRowAction.REMEMBER_CONNECTION -> {
+                                        controller.selectPeer(peer.peer.peerId)
+                                        controller.rememberLocalTunnel()
+                                    }
+                                }
+                            },
+                            onSelect = { controller.selectPeer(peer.peer.peerId) },
+                        )
                     }
                 }
             }
@@ -290,9 +308,7 @@ private fun SendPane(state: GazeDropUiState, controller: GazeDropController, vie
                     }
                 }
             }
-            if (receiver != null && receiver.peerId == state.savedTunnelPeerId) {
-                FileAction(locale.text("忘记本机连接", "Forget connection"), controller::forgetLocalTunnel)
-            }
+            // T15: "Forget connection" now lives in the saved-tunnel row's overflow menu.
         }
     }
     BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -325,7 +341,14 @@ private fun EmptyPane(icon: Int, title: String, hint: String) {
 }
 
 @Composable
-private fun PeerRow(peer: RadarPeerPlacement, locale: AppLocale, selected: Boolean, onSelect: () -> Unit) {
+private fun PeerRow(
+    peer: RadarPeerPlacement,
+    locale: AppLocale,
+    selected: Boolean,
+    menuActions: Set<PeerRowAction>,
+    onMenuAction: (PeerRowAction) -> Unit,
+    onSelect: () -> Unit,
+) {
     val shape = RoundedCornerShape(14.dp)
     val kind = when (peer.peer.kindEnum) {
         DeviceKind.PICO_SPACE_PRO -> "PICO"
@@ -334,25 +357,68 @@ private fun PeerRow(peer: RadarPeerPlacement, locale: AppLocale, selected: Boole
         DeviceKind.WINDOWS -> "Windows"
         DeviceKind.UNKNOWN -> locale.text("设备", "Device")
     }
-    Row(Modifier.fillMaxWidth().heightIn(min = 68.dp)
-        .glassSurface(shape, if (selected) Colors.SelectedGlass else Colors.Glass, lift = if (selected) 2.dp else 0.dp)
-        .selectable(selected = selected, role = Role.RadioButton, onClick = onSelect).padding(horizontal = 18.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-        Box(Modifier.width(44.dp).height(44.dp).glassSurface(RoundedCornerShape(12.dp)),
-            contentAlignment = Alignment.Center) {
-            Glyph(if (peer.peer.kindEnum == DeviceKind.PICO_SPACE_PRO) R.drawable.gd_radio else R.drawable.gd_monitor,
-                24.dp, Colors.Secondary)
+    var menuOpen by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth()
+        .glassSurface(shape, if (selected) Colors.SelectedGlass else Colors.Glass, lift = if (selected) 2.dp else 0.dp)) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 68.dp)
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onSelect)
+            .padding(horizontal = 18.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            Box(Modifier.width(44.dp).height(44.dp).glassSurface(RoundedCornerShape(12.dp)),
+                contentAlignment = Alignment.Center) {
+                Glyph(if (peer.peer.kindEnum == DeviceKind.PICO_SPACE_PRO) R.drawable.gd_radio else R.drawable.gd_monitor,
+                    24.dp, Colors.Secondary)
+            }
+            Column(Modifier.weight(1f)) {
+                Text(text = peer.peer.displayName, color = Colors.Ink, fontSize = 19.sp, fontWeight = FontWeight.Medium,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                DetailText(if (peer.peer.source == "local_invitation" && peer.session == null)
+                    locale.text("本地隧道邀请 · 待配对", "Local tunnel invitation · Not paired") else kind)
+            }
+            Box(Modifier.width(20.dp).height(20.dp).clip(CircleShape).border(2.dp, if (selected) Colors.Accent else Colors.Secondary, CircleShape),
+                contentAlignment = Alignment.Center) {
+                if (selected) Box(Modifier.width(10.dp).height(10.dp).clip(CircleShape).background(Colors.Accent))
+            }
+            if (menuActions.isNotEmpty()) {
+                // T15: row-level overflow menu keeps Forget/Remember off the floating action area.
+                Box(Modifier.size(GazeDropTokens.MinHitTarget).clip(CircleShape)
+                    .clickable(role = Role.Button) { menuOpen = !menuOpen },
+                    contentAlignment = Alignment.Center) {
+                    Glyph(R.drawable.gd_more_horizontal, 20.dp, Colors.Secondary,
+                        locale.text("设备操作菜单", "Device actions"))
+                }
+            }
         }
-        Column(Modifier.weight(1f)) {
-            Text(text = peer.peer.displayName, color = Colors.Ink, fontSize = 19.sp, fontWeight = FontWeight.Medium,
-                maxLines = 2, overflow = TextOverflow.Ellipsis)
-            DetailText(if (peer.peer.source == "local_invitation" && peer.session == null)
-                locale.text("本地隧道邀请 · 待配对", "Local tunnel invitation · Not paired") else kind)
+        if (menuOpen) {
+            Column(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, bottom = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                menuActions.forEach { action ->
+                    PeerRowMenuItem(action, locale) {
+                        menuOpen = false
+                        onMenuAction(action)
+                    }
+                }
+            }
         }
-        Box(Modifier.width(20.dp).height(20.dp).clip(CircleShape).border(2.dp, if (selected) Colors.Accent else Colors.Secondary, CircleShape),
-            contentAlignment = Alignment.Center) {
-            if (selected) Box(Modifier.width(10.dp).height(10.dp).clip(CircleShape).background(Colors.Accent))
-        }
+    }
+}
+
+@Composable
+private fun PeerRowMenuItem(action: PeerRowAction, locale: AppLocale, onClick: () -> Unit) {
+    val (label, icon) = when (action) {
+        PeerRowAction.FORGET_CONNECTION ->
+            locale.text("忘记本机连接", "Forget connection") to R.drawable.gd_x
+        PeerRowAction.REMEMBER_CONNECTION ->
+            locale.text("记住本机连接", "Remember connection") to R.drawable.gd_check_circle
+    }
+    Row(Modifier.fillMaxWidth().heightIn(min = GazeDropTokens.MinHitTarget)
+        .clip(RoundedCornerShape(12.dp)).background(Colors.Inset)
+        .clickable(role = Role.Button, onClick = onClick)
+        .padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Glyph(icon, 18.dp, Colors.Ink)
+        Text(label, color = Colors.Ink, fontSize = 16.sp, fontWeight = FontWeight.Medium,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
