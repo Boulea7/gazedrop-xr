@@ -243,17 +243,22 @@ private fun SendPane(state: GazeDropUiState, controller: GazeDropController, vie
         Column(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.weight(1f)) { SectionTitle(locale.text("附近设备", "Nearby devices")) }
-                IconControl(R.drawable.gd_refresh_cw, locale.text("刷新设备", "Refresh devices"), controller::refreshDiscoveryNow)
+                ScanningRefreshButton(scanning = state.nsdScanning,
+                    contentDescription = locale.text("刷新设备", "Refresh devices"),
+                    onRefresh = controller::refreshDiscoveryNow)
             }
-            if (state.peers.isEmpty()) {
-                EmptyPane(R.drawable.gd_radio, locale.text("尚未找到设备", "No devices nearby"),
-                    if (state.daemonState == DaemonConnectionState.CONNECTING)
+            when (peerListPresentation(state.peers.size, state.nsdScanning)) {
+                PeerListPresentation.EMPTY -> EmptyPane(R.drawable.gd_radio, locale.text("尚未找到设备", "No devices nearby"),
+                    if (state.daemonState == DaemonConnectionState.CONNECTING || state.nsdScanning)
                         locale.text("正在查找同一网络中的设备…", "Looking on your local network…")
                     else locale.text("在另一台设备上打开 GazeDrop。电脑端需运行 gazedropd。",
                         "Open GazeDrop on the other device. On a computer, start gazedropd."))
-            } else {
-                Column(Modifier.fillMaxWidth().heightIn(max = 230.dp).verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                PeerListPresentation.SKELETON -> Column(Modifier.fillMaxWidth().heightIn(max = 230.dp)
+                    .verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    repeat(3) { index -> key(index) { PeerSkeletonRow() } }
+                }
+                PeerListPresentation.CONTENT -> Column(Modifier.fillMaxWidth().heightIn(max = 230.dp)
+                    .verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     state.peers.forEach { peer ->
                         PeerRow(peer, locale, selected = peer.peer.peerId == state.selectedPeerId,
                             onSelect = { controller.selectPeer(peer.peer.peerId) })
@@ -301,14 +306,6 @@ private fun SendPane(state: GazeDropUiState, controller: GazeDropController, vie
                 Recipients(Modifier.fillMaxWidth())
             }
         }
-    }
-}
-
-@Composable
-private fun IconControl(id: Int, label: String, onClick: () -> Unit) {
-    Box(Modifier.width(56.dp).height(56.dp).clip(CircleShape)
-        .clickable(role = Role.Button, onClick = onClick), contentAlignment = Alignment.Center) {
-        Glyph(id, 22.dp, Colors.Secondary, label)
     }
 }
 

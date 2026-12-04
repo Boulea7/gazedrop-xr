@@ -41,9 +41,15 @@ import dev.gazedrop.xr.ui.theme.GazeDropPalette as Colors
 import dev.gazedrop.xr.ui.theme.glassSurface
 
 @Composable
-internal fun Glyph(id: Int, size: Dp = 24.dp, tint: Color = Colors.Ink, description: String? = null) {
+internal fun Glyph(
+    id: Int,
+    size: Dp = 24.dp,
+    tint: Color = Colors.Ink,
+    description: String? = null,
+    modifier: Modifier = Modifier,
+) {
     Image(painter = painterResource(id), contentDescription = description,
-        modifier = Modifier.size(size), colorFilter = ColorFilter.tint(tint))
+        modifier = modifier.size(size), colorFilter = ColorFilter.tint(tint))
 }
 
 @Composable
