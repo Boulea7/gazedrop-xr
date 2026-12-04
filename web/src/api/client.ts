@@ -1,4 +1,6 @@
 import type {
+  AgentSessionRef,
+  BundlePackResult,
   ContextCapsule,
   GazeSession,
   InboxItem,
@@ -121,6 +123,54 @@ export class GazeDropDaemonClient {
     return this.requestJson('/api/v1/beam/capsule', {
       method: 'POST',
       body: JSON.stringify(params),
+    })
+  }
+
+  // Context Bundle v2 (C-T43) control-plane surface. These mirror the frozen
+  // daemon endpoints; the inbox card consumes the `bundle` manifest on inbox
+  // items, while the pack/beam methods back the owner-side session handoff.
+  async listAgentSessions(cwd?: string): Promise<{ sessions?: AgentSessionRef[] }> {
+    const query = cwd ? `?cwd=${encodeURIComponent(cwd)}` : ''
+    return this.requestJson(`/api/v1/context-bundle/sessions${query}`)
+  }
+
+  async packContextBundle(params: {
+    session_ref?: string
+    runtime?: string
+    session_id?: string
+    message_limit?: number
+    include_diff?: boolean
+    include_file_excerpts?: boolean
+    summary?: string
+    prompt_intent?: string
+    target_agent?: string
+  }): Promise<BundlePackResult> {
+    return this.requestJson<BundlePackResult>('/api/v1/context-bundle/pack', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    })
+  }
+
+  async beamContextBundle(params: {
+    // Native agent session selector, e.g. "claude-code:<uuid>".
+    session_ref?: string
+    runtime?: string
+    session_id?: string
+    message_limit?: number
+    include_diff?: boolean
+    include_file_excerpts?: boolean
+    summary?: string
+    prompt_intent?: string
+    target_agent?: string
+    peer_id: string
+    target_url?: string
+    // Established Gaze-Lock pairing session (JSON `session_id` on the wire).
+    lock_session_id?: string
+  }): Promise<unknown> {
+    const { lock_session_id, ...body } = params
+    return this.requestJson('/api/v1/context-bundle/beam', {
+      method: 'POST',
+      body: JSON.stringify({ ...body, ...(lock_session_id ? { session_id: lock_session_id } : {}) }),
     })
   }
 

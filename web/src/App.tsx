@@ -3,6 +3,7 @@ import { ChevronLeft, Glasses, Monitor, TabletSmartphone, X } from 'lucide-react
 import { FileDrop, FileGlyph } from './FileDrop'
 import { formatFileSize } from './format'
 import { InboxRequest, SavedExcerpt } from './InboxRequest'
+import { BundleRequest } from './BundleRequest'
 import { excerptText, isTextExcerpt, matchesExcerptReceipt } from './textExcerpt'
 import { DeliveryReceipt, phaseLabel, TransferProgress } from './TransferProgress'
 import { PairingCode, pairingText } from './PairingCode'
@@ -55,7 +56,7 @@ export function App({ client = localClient }: { client?: GazeDropDaemonClient })
   const [receipt, setReceipt] = useState<TransferRecord | null>(null)
   const [deciding, setDeciding] = useState<{ id: string; save: boolean } | null>(null)
   const [inboxResult, setInboxResult] = useState<{
-    id: string; saved: boolean; name?: string; record?: TransferRecord; excerpt?: boolean; text?: string; sender?: string
+    id: string; saved: boolean; name?: string; record?: TransferRecord; excerpt?: boolean; text?: string; sender?: string; bundle?: boolean
   } | null>(null)
   const [error, setError] = useState<CopyKey | null>(null)
   const pairingBusy = useRef(false)
@@ -275,7 +276,10 @@ export function App({ client = localClient }: { client?: GazeDropDaemonClient })
         return
       }
       acceptEvent({ type: 'inbox.decided', payload: updated })
-      setInboxResult(excerpt ? { id: item.id, excerpt: true, saved: save, text: save ? text : undefined, sender: item.sender?.display_name || item.sender?.peer_id } :
+      const isBundle = item.kind === 'context_bundle'
+      setInboxResult(isBundle
+        ? { id: item.id, saved: save, bundle: true }
+        : excerpt ? { id: item.id, excerpt: true, saved: save, text: save ? text : undefined, sender: item.sender?.display_name || item.sender?.peer_id } :
         { id: item.id, saved: save, name: item.reject_only ? undefined : item.transfer?.filename,
           record: item.reject_only ? undefined : updated.transfer ?? item.transfer })
     } catch {
@@ -369,17 +373,21 @@ export function App({ client = localClient }: { client?: GazeDropDaemonClient })
         </>}
 
         {tab === 'inbox' && <>
+          {inboxResult?.bundle && <p className="notice" role="status">{inboxResult.saved ? c.bundleSaved : c.bundleRejected}</p>}
           {inboxResult?.excerpt && (inboxResult.saved && inboxResult.text !== undefined ?
             <SavedExcerpt key={inboxResult.id} text={inboxResult.text} sender={inboxResult.sender} locale={locale} /> :
             <p className="notice" role="status">{c.excerptRejected}</p>)}
-          {inboxResult && !inboxResult.excerpt && <TransferProgress locale={locale} phase={inboxResult.saved ? 'savedHere' : 'rejected'}
+          {inboxResult && !inboxResult.excerpt && !inboxResult.bundle && <TransferProgress locale={locale} phase={inboxResult.saved ? 'savedHere' : 'rejected'}
             name={inboxResult.name} size={inboxResult.record?.total_bytes} type={inboxResult.record?.mime_type}
             checksum={inboxResult.record && verified(inboxResult.record)} />}
           {receiving.map((r) => <TransferProgress key={r.transfer_id} locale={locale} phase={recordPhase(r)}
             name={r.filename} size={r.total_bytes} type={r.mime_type} bytes={r.bytes_sent} total={r.total_bytes} />)}
           {pending.length === 0 && !inboxResult && receiving.length === 0 && inbound.length === 0 && <Empty title={c.noInbox} hint={c.noInboxHint} />}
-          {pending.length > 0 && <ul className="list">{pending.map((item) => <InboxRequest key={item.id} item={item} locale={locale}
-            busy={!online || Boolean(deciding)} saving={deciding?.id === item.id && deciding.save} onDecide={decide} />)}</ul>}
+          {pending.length > 0 && <ul className="list">{pending.map((item) => item.kind === 'context_bundle' ?
+            <BundleRequest key={item.id} item={item} locale={locale}
+              busy={!online || Boolean(deciding)} saving={deciding?.id === item.id && deciding.save} onDecide={decide} /> :
+            <InboxRequest key={item.id} item={item} locale={locale}
+              busy={!online || Boolean(deciding)} saving={deciding?.id === item.id && deciding.save} onDecide={decide} />)}</ul>}
         </>}
 
         {tab === 'activity' && (transfers.length === 0 ? <Empty title={c.noActivity} hint={c.noActivityHint} /> :

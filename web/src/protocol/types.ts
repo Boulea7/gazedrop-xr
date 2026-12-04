@@ -60,6 +60,96 @@ export interface ContextCapsule {
   timestamp?: string
 }
 
+// Context Bundle v2 (C-T43): the manifest mirrored from agctx.json inside a
+// consent-gated tar.gz. Field names match daemon/internal/model/bundle.go;
+// do not rename JSON keys (the wire contract is frozen by C-T43).
+export interface BundleSource {
+  runtime: string
+  session_id: string
+  session_title?: string
+  workspace_root?: string
+  repo_name?: string
+  repo_remote?: string
+  branch?: string
+  head_commit?: string
+  dirty?: boolean
+  last_activity_at?: string
+}
+
+export interface BundleOpenFile {
+  path: string
+  kind?: string
+  cursor?: { line: number; col: number }
+  selection?: string
+  modified_at?: string
+}
+
+export interface BundleRedaction {
+  secret_hits: number
+  pii_hits: number
+  filtered_files: number
+  rules_version: string
+  secret_categories?: Record<string, number>
+  pii_categories?: Record<string, number>
+  receiver_appended?: boolean
+}
+
+export interface BundleSelection {
+  message_limit: number
+  message_count: number
+  open_files?: BundleOpenFile[]
+  include_diff: boolean
+  include_file_excerpts: boolean
+}
+
+export interface BundleManifest {
+  version: string
+  bundle_id: string
+  id?: string
+  created_at?: string
+  sender?: CapsuleSender
+  source: BundleSource
+  selection: BundleSelection
+  summary?: string
+  prompt_intent?: string
+  target_agent?: string
+  redaction: BundleRedaction
+  capabilities?: string[]
+}
+
+export interface AgentSessionRef {
+  runtime: string
+  session_id: string
+  title: string
+  cwd: string
+  repo_name?: string
+  branch?: string
+  message_count: number
+  last_activity_at?: string
+  transcript_path?: string
+}
+
+export interface BundlePackResult {
+  bundle: BundleManifest
+  messages?: BundleMessage[]
+  redaction_report?: BundleRedaction
+}
+
+export interface BundleMessageToolCall {
+  name: string
+  args_redacted?: string
+  result_excerpt?: string
+}
+
+export interface BundleMessage {
+  seq: number
+  ts?: string
+  role: 'user' | 'assistant' | 'tool' | 'system' | string
+  text?: string
+  tool_calls?: BundleMessageToolCall[]
+  source_ref?: string
+}
+
 export interface TransferRecord {
   transfer_id: string
   direction: 'send' | 'receive' | string
@@ -98,6 +188,7 @@ export interface InboxItem {
   sigil_names?: string[]
   sender?: CapsuleSender
   capsule?: ContextCapsule
+  bundle?: BundleManifest
   transfer?: TransferRecord
   saved_path?: string
   dispatched_agent?: string

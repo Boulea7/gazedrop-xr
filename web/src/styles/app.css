@@ -268,3 +268,28 @@ li.row, .incoming { border-bottom: 1px solid var(--line); }
   .transfer-flow svg, .flow-number, .primary { color: ButtonText; }
   .primary, .secondary { border: 1px solid ButtonText; }
 }
+
+/* C-T43: Context Bundle v2 consent card (Web companion inbox). */
+.bundle-kind-tag { flex: none; align-self: flex-start; font-size: 12px; font-weight: 650; letter-spacing: .02em;
+  color: var(--gd-primary-ink); background: var(--gd-primary-start); border-radius: var(--gd-radius-pill);
+  padding: 4px 11px; white-space: nowrap; }
+.bundle-chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 2px 0 12px; }
+.bundle-chip { font-size: 12.5px; line-height: 1.45; color: var(--gd-secondary); background: var(--gd-surface-alt);
+  border: 1px solid var(--gd-line); border-radius: var(--gd-radius-pill); padding: 3px 11px; }
+.bundle-chip-hit { color: var(--gd-danger-ink); background: var(--gd-danger-bg); border-color: #e6c7c1; }
+.bundle-chip-ok { color: var(--gd-success-ink); background: #eef6f2; border-color: #cfe3da; }
+.bundle-chip-waiting { color: var(--gd-waiting-ink); background: #faf5e9; border-color: #ecd9ae; }
+.bundle-section { margin: 10px 0; }
+.bundle-section h3 { font-size: 13px; font-weight: 650; color: var(--gd-secondary); letter-spacing: .02em; margin-bottom: 6px; }
+.bundle-files { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.bundle-files li { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; background: var(--gd-surface);
+  border: 1px solid var(--gd-line); border-radius: 12px; padding: 7px 12px; }
+.bundle-files code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px;
+  color: var(--gd-ink); overflow-wrap: anywhere; min-width: 0; }
+.bundle-file-kind { margin-inline-start: auto; font-size: 11.5px; color: var(--gd-muted); background: var(--gd-white);
+  border: 1px solid var(--gd-line); border-radius: 10px; padding: 1px 8px; white-space: nowrap; }
+.bundle-redaction-note { font-size: 12.5px; color: var(--gd-muted); margin: 8px 0 12px; }
+@media (max-width: 420px) {
+  .bundle-kind-tag { padding: 3px 9px; }
+  .bundle-file-kind { margin-inline-start: 0; }
+}
