@@ -73,6 +73,8 @@ jobs:
           SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n1)"
           yes | "$SDKMANAGER" --licenses >/dev/null || true
           "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" >/dev/null
+      - name: Verify pinned toolchain (JDK 21 / SDK 35)
+        run: bash scripts/check-toolchain.sh
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-home-cache-cleanup: true
