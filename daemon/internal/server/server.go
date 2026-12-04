@@ -53,6 +53,9 @@ type Config struct {
 	// loopback-only boundary for backward compatibility with the same-origin Web
 	// companion and local CLI defaults.
 	ControlToken string
+	// NotifyLocale forces the native notification language ("zh-CN"|"en").
+	// Empty resolves GAZEDROP_LOCALE/LANG and defaults to zh-CN.
+	NotifyLocale string
 	// HandshakeLimiter optionally overrides the default per-IP handshake rate
 	// limiter (used by tests). Nil installs handshake.NewRateLimiter defaults.
 	HandshakeLimiter *handshake.RateLimiter
@@ -88,7 +91,7 @@ func New(cfg Config) *Server {
 	port := parsePort(cfg.ListenAddr, model.DefaultPort)
 
 	hub := events.NewHub()
-	notifier := notify.New(!cfg.DisableNotify)
+	notifier := notify.NewWithLocale(!cfg.DisableNotify, notify.Locale(cfg.NotifyLocale))
 	httpClient := cfg.HTTPClient
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: 20 * time.Second}

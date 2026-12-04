@@ -38,6 +38,7 @@ func main() {
 		noMDNS           = flag.Bool("no-mdns", false, "Disable _gazedrop._tcp.local. mDNS advertiser & browser")
 		noAgentScan      = flag.Bool("no-agent-scan", false, "Disable live local AI agent process scanning")
 		noNotify         = flag.Bool("no-notify", false, "Disable native macOS notifications")
+		notifyLocale     = flag.String("notify-locale", "", "Notification language: zh-CN or en (default: GAZEDROP_LOCALE/LANG, then zh-CN)")
 		controlToken     = flag.String("control-token", os.Getenv("GAZEDROP_CONTROL_TOKEN"), "Optional shared secret required by loopback control routes (also GAZEDROP_CONTROL_TOKEN)")
 		showVersion      = flag.Bool("version", false, "Print version and exit")
 		showLicenses     = flag.Bool("licenses", false, "Print the included software licenses and exit")
@@ -108,6 +109,7 @@ func main() {
 		DisableMDNS:      *noMDNS,
 		DisableScan:      *noAgentScan,
 		DisableNotify:    *noNotify,
+		NotifyLocale:     *notifyLocale,
 		ControlToken:     *controlToken,
 	})
 

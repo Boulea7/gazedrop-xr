@@ -127,15 +127,7 @@ func (m *InboxManager) ReceiveCapsule(cap model.ContextCapsule, sessionID, sigil
 
 	m.publish("inbox.pending_approval", item)
 	if m.opts.Notifier != nil {
-		senderName := cap.Sender.DisplayName
-		if senderName == "" {
-			senderName = "LAN Peer"
-		}
-		m.opts.Notifier.Notify(
-			"GazeDrop XR — Consent Required",
-			fmt.Sprintf("Context Capsule from %s %s", senderName, sigil),
-			fmt.Sprintf("%s (%s): %s", cap.RepoName, cap.Branch, cap.PromptIntent),
-		)
+		m.opts.Notifier.NotifyCapsulePending(cap.Sender.DisplayName, sigil, cap.RepoName, cap.Branch, cap.PromptIntent)
 	}
 	return item
 }
@@ -146,11 +138,7 @@ func (m *InboxManager) AddPendingFile(rec model.TransferRecord, sigil string, si
 	m.storeItem(item)
 	m.publish("inbox.pending_approval", item)
 	if m.opts.Notifier != nil {
-		m.opts.Notifier.Notify(
-			"GazeDrop XR — File Consent Required",
-			fmt.Sprintf("From %s %s", rec.PeerName, sigil),
-			fmt.Sprintf("Approve saving %s?", rec.Filename),
-		)
+		m.opts.Notifier.NotifyFilePending(rec.PeerName, sigil, rec.Filename, rec.TotalBytes)
 	}
 	return item
 }

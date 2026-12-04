@@ -545,11 +545,7 @@ func (m *Manager) finalizeToDownloads(rec model.TransferRecord, stagingPath stri
 	}
 
 	if m.opts.Notifier != nil {
-		m.opts.Notifier.Notify(
-			"GazeDrop XR",
-			fmt.Sprintf("Beamed from %s", rec.PeerName),
-			fmt.Sprintf("%s (%s) saved to GazeDrop", filepath.Base(destPath), humanBytes(rec.TotalBytes)),
-		)
+		m.opts.Notifier.NotifyFileSaved(rec.PeerName, rec.TotalBytes)
 	}
 	return rec, nil
 }
@@ -975,17 +971,4 @@ func newTransferID() string {
 	b := make([]byte, 8)
 	_, _ = rand.Read(b)
 	return "tx-" + hex.EncodeToString(b)
-}
-
-func humanBytes(n int64) string {
-	switch {
-	case n >= 1<<30:
-		return fmt.Sprintf("%.1f GB", float64(n)/float64(1<<30))
-	case n >= 1<<20:
-		return fmt.Sprintf("%.1f MB", float64(n)/float64(1<<20))
-	case n >= 1<<10:
-		return fmt.Sprintf("%.1f KB", float64(n)/float64(1<<10))
-	default:
-		return fmt.Sprintf("%d B", n)
-	}
 }
