@@ -485,6 +485,14 @@ func (m *Manager) Restore() ([]RestoredReceipt, error) {
 
 // LookupReadOnlyReceipt never authorizes access to another receipt or endpoint.
 // managed=true forbids a caller falling back to a subsequently paired session.
+//
+// The durable decision query is decoupled from the short pairing TTL: once the
+// receiver journal holds a verified receipt, the original sender may read the
+// pending/saved/rejected decision for the full receiptRetention (24h) window by
+// presenting the same HMAC capability. The pairing TTL (clamped to 900s in the
+// handshake package) only bounds the live session used for uploads and the
+// fallback session-token check in the HTTP handler. Revocation still clears the
+// proof and fences the session immediately.
 func (m *Manager) LookupReadOnlyReceipt(id, session, token string) (record model.TransferRecord, managed, permitted bool) {
 	m.mu.RLock()
 	r, ok := m.recovered[id]
@@ -495,7 +503,7 @@ func (m *Manager) LookupReadOnlyReceipt(id, session, token string) (record model
 	}
 	now := time.Now()
 	if revoked || r.Session != session || token == "" || r.Proof == "" ||
-		!now.Before(r.TokenUntil) || !now.Before(r.Received.Add(receiptRetention)) ||
+		!now.Before(r.Received.Add(receiptRetention)) ||
 		!hmac.Equal([]byte(r.Proof), []byte(r.proof(ReceiptVerifier(token)))) {
 		return record, true, false
 	}
