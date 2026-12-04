@@ -71,6 +71,11 @@ li.row, .incoming { border-bottom: 1px solid var(--line); }
 .pair-sheet h2 + p { margin-top: 7px; }
 .sigil { color: var(--ink); font-family: "Apple Symbols", "Segoe UI Symbol", sans-serif; font-size: clamp(30px, 6vw, 44px); margin: 14px 0 22px; letter-spacing: .09em; overflow-wrap: anywhere; }
 .sigil.small { margin: 0; font-size: 24px; }
+/* T17: deterministic vector pairing tiles scale with the sigil font size. */
+.pairing-code { display: inline-flex; align-items: center; }
+.sigil-tiles { display: inline-flex; align-items: center; gap: .16em; }
+.pairing-tile { display: inline-grid; place-items: center; width: 1.22em; height: 1.22em; flex: none; }
+.pairing-tile svg { display: block; width: 100%; height: 100%; }
 .inbound-code { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 16px 18px; border-radius: 14px; background: var(--surface); margin: 12px 0; }
 .actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 16px; }
 .matched { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; font-size: 15px; color: var(--secondary); margin-bottom: 16px; }
