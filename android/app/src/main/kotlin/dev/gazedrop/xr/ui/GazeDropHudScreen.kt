@@ -120,14 +120,20 @@ internal fun SharingWindow(
                     horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                     SharingTab.entries.forEach { item ->
                         val selected = item == tab
-                        val text = labels.getValue(item) + if (item == SharingTab.INBOX && count > 0) " ($count)" else ""
+                        val text = labels.getValue(item)
                         val tabSurface = if (selected) Modifier.glassSurface(CircleShape, lift = 2.dp) else Modifier.clip(CircleShape)
                         Box(Modifier.heightIn(min = 56.dp).then(tabSurface)
                             .selectable(selected = selected, role = Role.Tab, onClick = { tab = item }).padding(horizontal = 15.dp),
                             contentAlignment = Alignment.Center) {
-                            Text(text = text, color = if (selected) Colors.Ink else Colors.Secondary,
-                                fontSize = 16.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            // T30: inbox count is a circular badge with its own
+                            // localized semantics instead of an inline "(n)" suffix.
+                            Row(verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(text = text, color = if (selected) Colors.Ink else Colors.Secondary,
+                                    fontSize = 16.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                if (item == SharingTab.INBOX) CountBadge(count, locale)
+                            }
                         }
                     }
                 }
