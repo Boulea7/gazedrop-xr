@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { File as FileIcon, FileArchive, FileAudio, FileText, FileVideo, FolderOpen, Upload } from 'lucide-react'
 import { COPY, type Locale } from './i18n'
+import { formatFileSize } from './format'
 
 // Preview only raster formats whose file signature agrees with the declared type.
 export function isRasterHeader(type: string, header: Uint8Array) {
@@ -47,12 +48,6 @@ export function FilePreview({ file }: { file: File }) {
   return preview?.source === file
     ? <img className="picked-photo" src={preview.url} alt="" decoding="async" onError={() => setPreview(null)} />
     : <span className="glyph-tile"><FileGlyph type={file.type} /></span>
-}
-
-export function formatFileSize(bytes: number, locale: Locale) {
-  const unit = bytes >= 1e9 ? 'GB' : bytes >= 1e6 ? 'MB' : bytes >= 1e3 ? 'KB' : 'B'
-  const amount = bytes / ({ GB: 1e9, MB: 1e6, KB: 1e3, B: 1 }[unit])
-  return new Intl.NumberFormat(locale, { maximumFractionDigits: 1 }).format(amount) + ' ' + unit
 }
 
 export function FileDrop({ file, locale, disabled, onFile }: {

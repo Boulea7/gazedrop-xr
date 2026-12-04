@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
-import { ChevronLeft, Glasses, Monitor, TabletSmartphone } from 'lucide-react'
-import { FileDrop, FileGlyph, formatFileSize } from './FileDrop'
+import { ChevronLeft, Glasses, Monitor, TabletSmartphone, X } from 'lucide-react'
+import { FileDrop, FileGlyph } from './FileDrop'
+import { formatFileSize } from './format'
 import { InboxRequest, SavedExcerpt } from './InboxRequest'
 import { excerptText, isTextExcerpt, matchesExcerptReceipt } from './textExcerpt'
 import { DeliveryReceipt, phaseLabel, TransferProgress } from './TransferProgress'
 import { PairingCode, pairingText } from './PairingCode'
+import { BrandMark } from './BrandMark'
 import { hasDeliveryReceipt, receiptAccessEnded, recordPhase, sameReceipt, verified, visiblePhase, type TransferPhase } from './transferState'
-import { GazeDropDaemonClient } from './api/client'
+import { GazeDropDaemonClient, isUploadAbortError } from './api/client'
 import { COPY, detectDefaultLocale, saveLocale, type CopyKey, type Locale } from './i18n'
 import type { GazeSession, IdentityCard, InboxItem, TransferRecord } from './protocol/types'
 import { nearbyPeers, usableSession, useCompanion } from './useCompanion'
@@ -49,6 +51,7 @@ export function App({ client = localClient }: { client?: GazeDropDaemonClient })
   const [focusedId, setFocusedId] = useState<string | null>(readFocusedId)
   const [upload, setUpload] = useState<{ bytes: number; total?: number } | null>(null)
   const [sendError, setSendError] = useState<'unknown' | 'unverified' | null>(null)
+  const [sendCancelled, setSendCancelled] = useState(false)
   const [receipt, setReceipt] = useState<TransferRecord | null>(null)
   const [deciding, setDeciding] = useState<{ id: string; save: boolean } | null>(null)
   const [inboxResult, setInboxResult] = useState<{
@@ -58,6 +61,8 @@ export function App({ client = localClient }: { client?: GazeDropDaemonClient })
   const pairingBusy = useRef(false)
   const sendingBusy = useRef(false)
   const decisionBusy = useRef(false)
+  // Handle for the in-flight upload XHR (T39); abort() cancels the request.
+  const uploadController = useRef<AbortController | null>(null)
   const peers = nearbyPeers(snapshot)
   const online = status === 'online'
   const selectedPeer = peers.find((p) => selection?.peer_id === p.peer_id)
@@ -91,6 +96,9 @@ export function App({ client = localClient }: { client?: GazeDropDaemonClient })
     saveLocale(locale)
   }, [locale])
 
+  // Cancel any in-flight upload XHR if the companion view unmounts.
+  useEffect(() => () => { uploadController.current?.abort() }, [])
+
   useEffect(() => {
     if (inboxResult?.excerpt && !snapshot.inbox?.some((item) => item.id === inboxResult.id && isTextExcerpt(item))) {
       setInboxResult(null)
@@ -121,6 +129,7 @@ export function App({ client = localClient }: { client?: GazeDropDaemonClient })
     setReceipt(null)
     setUpload(null)
     setSendError(null)
+    setSendCancelled(false)
     focusTransfer(null)
   }
 
@@ -193,6 +202,12 @@ export function App({ client = localClient }: { client?: GazeDropDaemonClient })
     setFile(next)
     setReceipt(null)
     setError(null)
+    setSendCancelled(false)
+  }
+
+  function cancelSend() {
+    // The XHR is wired to this controller's signal in client.beamFile.
+    if (sendingBusy.current) uploadController.current?.abort()
   }
 
   async function sendFile() {
@@ -205,15 +220,18 @@ export function App({ client = localClient }: { client?: GazeDropDaemonClient })
     setError(null)
     setReceipt(null)
     setSendError(null)
+    setSendCancelled(false)
     setUpload(null)
     const requestId = crypto.randomUUID?.()
     focusTransfer(requestId ?? null)
+    const controller = new AbortController()
+    uploadController.current = controller
     sendingBusy.current = true
     setSending(true)
     try {
       const record = await client.beamFile({
         peer_id: selection.peer_id, session_id: selection.session_id, transfer_id: requestId, file, require_consent: true,
-      }, (bytes, total) => setUpload({ bytes, total }))
+      }, (bytes, total) => setUpload({ bytes, total }), controller.signal)
       if (!record.transfer_id || record.direction !== 'send' || record.peer_id !== selection.peer_id ||
           record.session_id !== selection.session_id || record.total_bytes !== file.size ||
           !['pending_approval', 'completed', 'rejected', 'saved'].includes(record.status) || !verified(record)) {
@@ -223,11 +241,19 @@ export function App({ client = localClient }: { client?: GazeDropDaemonClient })
       focusTransfer(record.transfer_id)
       acceptEvent({ type: 'transfer.completed', payload: record })
       setReceipt(record)
-    } catch {
-      setSendError('unknown')
+    } catch (err) {
+      if (isUploadAbortError(err)) {
+        // User pressed stop: keep the selected file and return to the ready
+        // state so the same file can be sent again (T39).
+        setSendCancelled(true)
+        setUpload(null)
+      } else {
+        setSendError('unknown')
+      }
     } finally {
       sendingBusy.current = false
       setSending(false)
+      if (uploadController.current === controller) uploadController.current = null
     }
   }
 
@@ -266,7 +292,7 @@ export function App({ client = localClient }: { client?: GazeDropDaemonClient })
     <div className="app">
       <header className="topbar">
         <div className="top-inner">
-          <div className="brand"><img src="/favicon.svg?v=2" width="30" height="30" alt="" /><span>GazeDrop</span></div>
+          <BrandMark />
           <nav className="tabs" aria-label={c.navigation}>
             {(['send', 'inbox', 'activity'] as const).map((name) => (
               <button key={name} type="button" aria-current={tab === name ? 'page' : undefined} onClick={() => {
@@ -315,12 +341,18 @@ export function App({ client = localClient }: { client?: GazeDropDaemonClient })
         </>}
 
         {tab === 'send' && (selection || resumed) && <>
+          {sendCancelled && <p className="notice" role="status">{c.uploadCancelled}</p>}
           {sendPhase ? <>
             <TransferProgress phase={sendPhase} locale={locale} file={file ?? undefined}
               name={file?.name ?? currentRecord?.filename} size={file?.size ?? currentRecord?.total_bytes}
               type={file?.type ?? currentRecord?.mime_type} bytes={currentRecord?.bytes_sent ?? upload?.bytes}
               total={currentRecord?.total_bytes ?? upload?.total} checksum={currentRecord && verified(currentRecord)}
               outgoingReceipt={currentRecord && hasDeliveryReceipt(currentRecord)} />
+            {sending && <div className="actions upload-actions">
+              <button type="button" className="secondary cancel-upload" onClick={cancelSend}>
+                <X size={16} strokeWidth={2} aria-hidden="true" />{c.cancelUpload}
+              </button>
+            </div>}
             {!sending && !['sending', 'checking', 'receiving', 'preparing', 'uploading'].includes(sendPhase) && <div className="actions">
               {sendPhase === 'failed' && selection && file && usableSession(selection) && <button type="button" className="primary" disabled={!online} onClick={() => void sendFile()}>{c.retryFile}</button>}
               <button type="button" className="secondary" onClick={startAnotherTransfer}>{c.anotherFile}</button>
