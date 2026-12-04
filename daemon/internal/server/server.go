@@ -1087,22 +1087,10 @@ func (s *Server) handleGetTransfer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if rec.Direction == "send" && rec.Status == "pending_approval" {
-		if session, ok := s.Handshake.Get(rec.SessionID); ok && session.Status == "locked" {
-			// Polling an older or offline peer never implies that a transfer was accepted.
-			ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
-			defer cancel()
-			if updated, err := s.Transfer.RefreshReceipt(ctx, rec, session); err == nil {
-				rec = updated
-			} else {
-				// Another poll may have received a final decision while this request was in flight.
-				rec, _ = s.Transfer.Get(id)
-				if rec.Status == "pending_approval" {
-					rec.ReceiptCheck = "unavailable"
-				}
-			}
-		} else {
-			rec.ReceiptCheck = "pairing_expired"
-		}
+		session, _ := s.Handshake.Get(rec.SessionID)
+		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+		defer cancel()
+		rec, _ = s.Transfer.RefreshReceipt(ctx, rec, session)
 	}
 	writeJSON(w, http.StatusOK, rec)
 }

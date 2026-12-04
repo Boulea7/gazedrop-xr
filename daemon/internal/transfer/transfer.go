@@ -67,7 +67,7 @@ type Manager struct {
 	decisionMu      sync.Mutex
 	recovered       map[string]storedReceipt
 	revokedReceipts map[string]time.Time
-	remoteReceipts  map[string]string
+	remoteReceipts  map[string]outgoingReceipt
 	mu              sync.RWMutex
 	opts            Options
 	records         map[string]*model.TransferRecord
@@ -87,18 +87,20 @@ func NewManager(opts Options) *Manager {
 	if opts.MaxBytes <= 0 {
 		opts.MaxBytes = DefaultMaxBytes
 	}
-	client := opts.HTTPClient
-	if client == nil {
-		client = &http.Client{Timeout: 30 * time.Minute}
+	client := http.Client{Timeout: 30 * time.Minute}
+	if opts.HTTPClient != nil {
+		client = *opts.HTTPClient
 	}
+	// Pairing credentials and file bytes are scoped to the selected endpoint.
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &Manager{
 		opts:            opts,
 		recovered:       make(map[string]storedReceipt),
 		revokedReceipts: make(map[string]time.Time),
-		remoteReceipts:  make(map[string]string),
+		remoteReceipts:  make(map[string]outgoingReceipt),
 		records:         make(map[string]*model.TransferRecord),
 		chunkUploads:    make(map[string]*chunkSession),
-		httpClient:      client,
+		httpClient:      &client,
 	}
 }
 
@@ -693,29 +695,32 @@ func (m *Manager) SendFile(ctx context.Context, params SendParams) (model.Transf
 		return fail(fmt.Errorf("peer rejected transfer (HTTP %d)", resp.StatusCode))
 	}
 
+	senderID := params.Sender.PeerID
+	if senderID == "" {
+		senderID = m.opts.LocalPeerID
+	}
 	remoteReceipt, verified := readVerifiedReceipt(resp.Body, shaHex, totalBytes)
-	if !verified || (remoteReceipt.SessionID != "" && remoteReceipt.SessionID != params.SessionID) ||
+	if !verified || !matchesReceiptSender(remoteReceipt, senderID) || (remoteReceipt.SessionID != "" && remoteReceipt.SessionID != params.SessionID) ||
 		(remoteReceipt.Status != "pending_approval" && remoteReceipt.Status != "completed") {
 		return fail(errors.New("peer did not provide a verified transfer receipt"))
-	}
-	if remoteReceipt.Status == "pending_approval" {
-		m.mu.Lock()
-		m.remoteReceipts[tid] = remoteReceipt.TransferID
-		m.mu.Unlock()
 	}
 	now := time.Now().UTC()
 	rec.BytesSent = totalBytes
 	updateProgressMetrics(&rec, started, now)
 	rec.Percent = 100
 	rec.SHA256Verified = true
-	if remoteReceipt.Status == "pending_approval" {
-		rec.Status = "pending_approval"
-	} else {
-		rec.Status = "completed"
-	}
+	rec.Status = remoteReceipt.Status
 	rec.CompletedAt = now.Format(time.RFC3339)
-	m.putRecord(rec)
+	m.mu.Lock()
+	if rec.Status == "pending_approval" {
+		m.remoteReceipts[tid] = outgoingReceipt{
+			id: remoteReceipt.TransferID, targetURL: baseURL, senderID: senderID, tokenVerifier: ReceiptVerifier(params.SessionToken),
+		}
+	}
+	stored := rec
+	m.records[tid] = &stored
 	m.publish("transfer.completed", rec)
+	m.mu.Unlock()
 	return rec, nil
 }
 
@@ -726,74 +731,16 @@ func readVerifiedReceipt(body io.Reader, digest string, size int64) (model.Trans
 		Sent  *int64 `json:"bytes_sent"`
 		Total *int64 `json:"total_bytes"`
 	}
-	err := json.NewDecoder(io.LimitReader(body, 64*1024)).Decode(&wire)
-	if err != nil || wire.Sent == nil || wire.Total == nil {
+	limited := &io.LimitedReader{R: body, N: 64*1024 + 1}
+	decoder := json.NewDecoder(limited)
+	if err := decoder.Decode(&wire); err != nil || wire.Sent == nil || wire.Total == nil ||
+		decoder.Decode(new(json.RawMessage)) != io.EOF || limited.N == 0 {
 		return model.TransferRecord{}, false
 	}
 	receipt := wire.TransferRecord
 	receipt.BytesSent, receipt.TotalBytes = *wire.Sent, *wire.Total
 	return receipt, transferIDPattern.MatchString(receipt.TransferID) && receipt.SHA256Verified &&
 		strings.EqualFold(receipt.SHA256, digest) && receipt.BytesSent == size && receipt.TotalBytes == size
-}
-
-// RefreshReceipt asks the original receiver for its local decision. Unreachable
-// and older peers leave the sender's last known delivery state intact.
-func (m *Manager) RefreshReceipt(ctx context.Context, rec model.TransferRecord, session model.GazeSession) (model.TransferRecord, error) {
-	m.mu.RLock()
-	id := m.remoteReceipts[rec.TransferID]
-	m.mu.RUnlock()
-	if id == "" || rec.Status != "pending_approval" || rec.Direction != "send" ||
-		session.SessionID != rec.SessionID || !session.MatchesDestination(rec.PeerID, session.TargetURL) {
-		return rec, errors.New("no paired receipt available")
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, session.TargetURL+"/api/v1/transfers/"+url.PathEscape(id)+"/receipt", nil)
-	if err != nil {
-		return rec, err
-	}
-	req.Header.Set("X-GazeDrop-Session", session.SessionID)
-	req.Header.Set("Authorization", "Bearer "+session.SessionToken)
-	resp, err := m.httpClient.Do(req)
-	if err != nil {
-		return rec, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return rec, errors.New("receipt unavailable on receiver")
-	}
-	remote, verified := readVerifiedReceipt(resp.Body, rec.SHA256, rec.TotalBytes)
-	if !verified || remote.TransferID != id || remote.SessionID != session.SessionID {
-		return rec, errors.New("invalid receiver receipt")
-	}
-	var decision string
-	switch remote.Status {
-	case "pending_approval":
-		latest, _ := m.Get(rec.TransferID)
-		return latest, nil
-	case "completed":
-		decision = "saved"
-	case "rejected":
-		decision = "rejected"
-	default:
-		return rec, errors.New("unknown receiver decision")
-	}
-	if remote.RecipientDecision != "" && remote.RecipientDecision != decision {
-		return rec, errors.New("inconsistent receiver decision")
-	}
-	rec.RecipientDecision = decision
-	rec.Status = remote.Status
-	rec.CompletedAt = model.NowRFC3339()
-	m.mu.Lock()
-	if existing := m.records[rec.TransferID]; existing.Status != "pending_approval" {
-		decided := *existing
-		m.mu.Unlock()
-		return decided, nil
-	}
-	delete(m.remoteReceipts, rec.TransferID)
-	cp := rec
-	m.records[rec.TransferID] = &cp
-	m.mu.Unlock()
-	m.publish("transfer.completed", rec)
-	return rec, nil
 }
 
 // Get returns a transfer record by ID.

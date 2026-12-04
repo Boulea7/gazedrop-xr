@@ -114,6 +114,19 @@ li.row, .incoming { border-bottom: 1px solid var(--line); }
 .flow-caption { flex-wrap: wrap; justify-content: flex-start; font-variant-numeric: tabular-nums; }
 .flow-check { margin-inline-start: auto; }
 .flow-check:only-child { margin-inline-start: 0; }
+.received-at-peer { padding: clamp(20px, 4vw, 30px); border-radius: 23px;
+  background: linear-gradient(145deg, #f9fbfb, #fff 52%, #f6f8f8);
+  box-shadow: inset 1px 1px 1px #fff, inset 0 -1px 1px #dae2e34d, 0 8px 26px -20px #334a5299; }
+.received-at-peer .flow-file { margin-bottom: 24px; }
+.delivery-fact { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; color: #3d6861; font-size: 13px; font-weight: 590; }
+.delivery-light { width: 23px; height: 4px; border-radius: 4px; background: linear-gradient(105deg, #91b9b1, #588a7e); box-shadow: inset 0 1px 0 #c3dcd6; }
+.receipt-check { margin-inline-start: auto; color: var(--secondary); font-size: 12px; font-weight: 450; }
+.delivery-receipt .phase-name { display: block; margin-top: 7px; font-size: clamp(21px, 3vw, 26px); }
+.receipt-guidance { margin-top: 5px; font-size: 15px; line-height: 1.6; overflow-wrap: anywhere; }
+.receipt-compact { flex: 0 1 45%; min-width: 0; }
+.receipt-compact .phase-name { margin-top: 3px; font-size: 16px; }
+.receipt-compact .receipt-guidance { margin-top: 3px; font-size: 13px; }
+.receipt-compact .delivery-light { width: 14px; height: 3px; }
 .transfer-flow.saved { --fill-start: #84b7a3; --fill-end: #488677; }
 .transfer-flow.rejected, .transfer-flow.stopped { --fill-start: #c7c3bb; --fill-end: #a19b92; }
 .transfer-flow.saved .phase-name svg { color: #357465; }
@@ -152,13 +165,17 @@ li.row, .incoming { border-bottom: 1px solid var(--line); }
   .device-icon { width: 46px; height: 46px; border-radius: 13px; }
   .activity { flex-wrap: wrap; }
   .activity .record-status { max-width: none; }
+  .activity .receipt-compact { flex-basis: 100%; margin-inline-start: 42px; }
 }
 @media (prefers-reduced-transparency: reduce) {
   .topbar { background: #fff; -webkit-backdrop-filter: none; backdrop-filter: none; }
+  .received-at-peer { background: #f8f9f9; }
 }
 @media (forced-colors: active) {
   .tabs button[aria-current="page"] { text-decoration: underline 2px Highlight; text-underline-offset: .3em; }
   button:focus-visible { outline-color: Highlight; }
+  .received-at-peer { outline: 1px solid CanvasText; }
+  .delivery-light { background: CanvasText; }
 }
 
 @media (prefers-reduced-motion: reduce) {

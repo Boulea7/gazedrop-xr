@@ -3,9 +3,9 @@ import { ChevronLeft, Glasses, Monitor, TabletSmartphone } from 'lucide-react'
 import { FileDrop, FileGlyph, formatFileSize } from './FileDrop'
 import { InboxRequest, SavedExcerpt } from './InboxRequest'
 import { excerptText, isTextExcerpt, matchesExcerptReceipt } from './textExcerpt'
-import { phaseLabel, TransferProgress } from './TransferProgress'
+import { DeliveryReceipt, phaseLabel, TransferProgress } from './TransferProgress'
 import { PairingCode, pairingText } from './PairingCode'
-import { recordPhase, sameReceipt, verified, type TransferPhase } from './transferState'
+import { hasDeliveryReceipt, receiptAccessEnded, recordPhase, sameReceipt, verified, visiblePhase, type TransferPhase } from './transferState'
 import { GazeDropDaemonClient } from './api/client'
 import { COPY, detectDefaultLocale, saveLocale, type CopyKey, type Locale } from './i18n'
 import type { GazeSession, IdentityCard, InboxItem, TransferRecord } from './protocol/types'
@@ -61,6 +61,8 @@ export function App({ client = localClient }: { client?: GazeDropDaemonClient })
   const peers = nearbyPeers(snapshot)
   const online = status === 'online'
   const selectedPeer = peers.find((p) => selection?.peer_id === p.peer_id)
+  const pairedSession = selection && snapshot.sessions.find((s) => s.session_id === selection.session_id &&
+    s.peer_id === selection.peer_id && pairingText(s) === pairingText(selection))
   const pending = (snapshot.inbox ?? []).filter((item) => item.status === 'pending_approval')
   const transfers = snapshot.transfers ?? []
   const focusedRecord = transfers.find((r) => r.transfer_id === focusedId && r.direction === 'send')
@@ -74,7 +76,7 @@ export function App({ client = localClient }: { client?: GazeDropDaemonClient })
   const waitingForDaemon = upload && upload.total != null && upload.bytes >= upload.total
   const phase: TransferPhase | null = sendError && (!currentRecord || ['in_progress', 'staging'].includes(currentRecord.status)) ? sendError : currentRecord ? recordPhase(currentRecord) :
     sending ? (waitingForDaemon ? 'preparing' : upload ? 'uploading' : 'preparing') : null
-  const sendPhase = !online && phase === 'pending' ? 'unavailable' : phase
+  const sendPhase = phase && visiblePhase(phase, online)
 
   function focusTransfer(id: string | null) {
     setFocusedId(id)
@@ -105,17 +107,14 @@ export function App({ client = localClient }: { client?: GazeDropDaemonClient })
       setFile(null)
       setError('errSession')
     }
-    const known = snapshot.sessions.some((session) =>
-      session.session_id === selection.session_id && session.peer_id === selection.peer_id &&
-      pairingText(session) === pairingText(selection) && usableSession(session))
-    if (!known || !selectedPeer || !online) {
+    if (!pairedSession || !usableSession(pairedSession) || !selectedPeer || !online) {
       expire()
       return
     }
     if (!selection.expires_at) return
     const timer = window.setTimeout(expire, Math.max(0, Date.parse(selection.expires_at) - Date.now()))
     return () => window.clearTimeout(timer)
-  }, [selection, snapshot.sessions, selectedPeer, online, sending, receipt, sendError, currentRecord])
+  }, [selection, pairedSession, selectedPeer, online, sending, receipt, sendError, currentRecord])
 
   function nextFile() {
     setFile(null)
@@ -129,6 +128,13 @@ export function App({ client = localClient }: { client?: GazeDropDaemonClient })
     setConfirmed(false)
     setSelection(null)
     nextFile()
+  }
+
+  function startAnotherTransfer() {
+    setError(null)
+    const paired = selection && selectedPeer && online && pairedSession && usableSession(selection) && usableSession(pairedSession)
+    if (paired && !receiptAccessEnded(currentRecord?.receipt_check)) nextFile()
+    else clearSelection()
   }
 
   async function pair(peer: IdentityCard) {
@@ -313,10 +319,11 @@ export function App({ client = localClient }: { client?: GazeDropDaemonClient })
             <TransferProgress phase={sendPhase} locale={locale} file={file ?? undefined}
               name={file?.name ?? currentRecord?.filename} size={file?.size ?? currentRecord?.total_bytes}
               type={file?.type ?? currentRecord?.mime_type} bytes={currentRecord?.bytes_sent ?? upload?.bytes}
-              total={currentRecord?.total_bytes ?? upload?.total} checksum={currentRecord && verified(currentRecord)} />
+              total={currentRecord?.total_bytes ?? upload?.total} checksum={currentRecord && verified(currentRecord)}
+              outgoingReceipt={currentRecord && hasDeliveryReceipt(currentRecord)} />
             {!sending && !['sending', 'checking', 'receiving', 'preparing', 'uploading'].includes(sendPhase) && <div className="actions">
               {sendPhase === 'failed' && selection && file && usableSession(selection) && <button type="button" className="primary" disabled={!online} onClick={() => void sendFile()}>{c.retryFile}</button>}
-              <button type="button" className="secondary" onClick={nextFile}>{c.anotherFile}</button>
+              <button type="button" className="secondary" onClick={startAnotherTransfer}>{c.anotherFile}</button>
             </div>}
           </> : !confirmed && selection ? <section className="pair-sheet">
             <h2>{c.compare}</h2><p>{c.compareHint}</p><p className="sigil"><PairingCode value={selection} locale={locale} /></p>
@@ -349,9 +356,9 @@ export function App({ client = localClient }: { client?: GazeDropDaemonClient })
               <p>{item.direction === 'send' ? c.to : c.from} {item.peer_name || c.none} · {formatFileSize(item.total_bytes, locale)}</p>
               {['in_progress', 'staging'].includes(item.status) && <TransferProgress locale={locale} compact
                 phase={recordPhase(item)} bytes={item.bytes_sent} total={item.total_bytes} />}
-            </div><div className="record-status">{!['in_progress', 'staging'].includes(item.status) && <strong>{phaseLabel(recordPhase(item), locale)}</strong>}
+            </div>{hasDeliveryReceipt(item) ? <DeliveryReceipt locale={locale} compact phase={visiblePhase(recordPhase(item), online)} /> : <div className="record-status">{!['in_progress', 'staging'].includes(item.status) && <strong>{phaseLabel(recordPhase(item), locale)}</strong>}
               {['pending_approval', 'saved', 'completed'].includes(item.status) && <p>{verified(item) ? c.verified : c.unverified}</p>}
-            </div>
+            </div>}
           </li>)}</ul>)}
       </main>
     </div>

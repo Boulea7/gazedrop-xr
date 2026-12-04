@@ -77,7 +77,7 @@ export interface TransferRecord {
   sha256: string
   sha256_verified: boolean
   recipient_decision?: 'saved' | 'rejected'
-  receipt_check?: 'unavailable' | 'pairing_expired'
+  receipt_check?: 'unavailable' | 'pairing_expired' | 'access_ended'
   saved_path?: string
   status: string
   error?: string

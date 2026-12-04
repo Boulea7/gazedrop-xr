@@ -358,6 +358,7 @@ object GazeDropJsonCodec {
         savedPath = obj.str("saved_path"),
         status = obj.str("status").ifBlank { "pending" },
         recipientDecision = obj.str("recipient_decision").takeIf { it == "saved" || it == "rejected" },
+        receiptCheck = obj.str("receipt_check").takeIf { it == "unavailable" || it == "access_ended" || it == "pairing_expired" },
         error = obj.str("error"),
         startedAt = obj.str("started_at"),
         completedAt = obj.str("completed_at"),

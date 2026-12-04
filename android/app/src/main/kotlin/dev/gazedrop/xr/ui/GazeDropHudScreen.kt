@@ -169,7 +169,7 @@ internal fun SharingWindow(
                     }
                 }
                 when (tab) {
-                    SharingTab.SEND -> SendPane(state, controller)
+                    SharingTab.SEND -> SendPane(state, controller) { tab = SharingTab.HISTORY }
                     SharingTab.INBOX -> InboxPane(state, controller)
                     SharingTab.HISTORY -> HistoryPane(state, controller::checkReceipt)
                 }
@@ -179,7 +179,7 @@ internal fun SharingWindow(
 }
 
 @Composable
-private fun SendPane(state: GazeDropUiState, controller: GazeDropController) {
+private fun SendPane(state: GazeDropUiState, controller: GazeDropController, viewHistory: () -> Unit) {
     val locale = state.locale
     val receiver = state.selectedPeer?.peer
     val session = state.activeSessionForSelected
@@ -192,6 +192,11 @@ private fun SendPane(state: GazeDropUiState, controller: GazeDropController) {
                 verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 TransferReceiptCard(progress, locale, selectedPreview = preview)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (progress.receiptEnd != null) {
+                        FileAction(locale.text("查看传输记录", "View transfers"), viewHistory, primary = true, icon = R.drawable.gd_clock)
+                        FileAction(locale.text("准备下一份", "New transfer"), controller::returnToFileDraft)
+                        return@FlowRow
+                    }
                     if (progress.canCheckReceipt || progress.isCheckingReceipt) ReceiptCheckAction(progress, locale, controller::checkReceipt)
                     if (progress.canRetry && verified && progress.failure != DeliveryFailure.FILE_TOO_LARGE) {
                         FileAction(locale.text("重试发送", "Retry sending"), { controller.retryOutgoing(progress.attemptId) })
@@ -402,7 +407,8 @@ private fun InboxPane(state: GazeDropUiState, controller: GazeDropController) {
 
 @Composable
 private fun ReceiptCheckAction(progress: OutgoingDelivery, locale: AppLocale, checkReceipt: (String) -> Unit) {
-    FileAction(locale.text("查询回执", "Check receipt"), { checkReceipt(progress.attemptId) },
+    val label = if (progress.isCheckingReceipt) locale.text("正在查询…", "Checking…") else locale.text("查询回执", "Check receipt")
+    FileAction(label, { checkReceipt(progress.attemptId) },
         enabled = !progress.isCheckingReceipt, icon = R.drawable.gd_refresh_cw)
 }
 
@@ -424,13 +430,8 @@ private fun HistoryPane(state: GazeDropUiState, checkReceipt: (String) -> Unit) 
         val sent = outgoing.map { delivery ->
             val size = delivery.totalBytes?.let { " · ${formatByteSize(it)}" }.orEmpty()
             val peer = delivery.peerName.ifBlank { locale.text("接收设备", "Receiving device") }
-            val status = when (delivery.phase) {
-                DeliveryPhase.DELIVERED -> locale.text("已送达，保存结果待核实", "Delivered · save status unknown")
-                DeliveryPhase.AWAITING_DECISION -> locale.text("已送达，等待对方保存", "Delivered · awaiting recipient")
-                else -> delivery.statusTitle(locale)
-            }
             HistoryEntry(time(delivery.startedAt), delivery.filename, delivery.mimeType,
-                locale.text("发给 $peer", "To $peer") + size, status, delivery)
+                locale.text("发给 $peer", "To $peer") + size, delivery.statusTitle(locale), delivery)
         }
         val received = state.transfers.filter { it.direction != "send" }.map { item ->
             val peer = item.peerName.ifBlank { locale.text("附近设备", "Nearby device") }
@@ -450,9 +451,11 @@ private fun HistoryPane(state: GazeDropUiState, checkReceipt: (String) -> Unit) 
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
                 DetailText(item.detail)
                 DetailText(item.status, Colors.Ink)
-            }
-            if (item.delivery != null && (item.delivery.canCheckReceipt || item.delivery.isCheckingReceipt)) {
-                ReceiptCheckAction(item.delivery, locale, checkReceipt)
+                item.delivery?.let { delivery ->
+                    delivery.decisionNote(locale)?.let { DetailText(it) }
+                    if (delivery.canCheckReceipt || delivery.isCheckingReceipt)
+                        ReceiptCheckAction(delivery, locale, checkReceipt)
+                }
             }
         }
     }

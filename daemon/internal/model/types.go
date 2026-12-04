@@ -150,8 +150,8 @@ type TransferRecord struct {
 	Status         string  `json:"status"` // pending | in_progress | pending_approval | completed | failed | rejected
 	// A legacy receiver can report completed immediately after upload, before the owner saves it.
 	RecipientDecision string `json:"recipient_decision,omitempty"` // saved | rejected
-	// Returned by a local receipt lookup when the last known delivery cannot be refreshed.
-	ReceiptCheck string `json:"receipt_check,omitempty"` // unavailable | pairing_expired
+	// Latest local lookup of a verified delivery whose recipient decision is still unknown.
+	ReceiptCheck string `json:"receipt_check,omitempty"` // unavailable | access_ended | pairing_expired
 	Error        string `json:"error,omitempty"`
 	StartedAt    string `json:"started_at"`
 	CompletedAt  string `json:"completed_at,omitempty"`

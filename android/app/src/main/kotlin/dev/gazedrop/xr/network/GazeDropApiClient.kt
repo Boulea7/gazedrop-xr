@@ -14,10 +14,12 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -363,11 +365,46 @@ class GazeDropApiClient(
                 .header("X-GazeDrop-Session", session.sessionId)
                 .header("Authorization", "Bearer ${session.sessionToken}").build()
             http.newCall(request).execute().use { response ->
-                if (response.code == 401 || response.code == 403 || response.code == 410) throw ReceiptAccessEnded()
-                if (!response.isSuccessful) throw IOException("Receipt unavailable (HTTP ${response.code})")
+                if (!response.isSuccessful) {
+                    if (response.closesFileReceipt() && receiptPeerMatches(baseUrl, session.peerId)) throw ReceiptAccessEnded()
+                    throw IOException("Receipt unavailable (HTTP ${response.code})")
+                }
                 FileTransferWire.decisionReceipt(response.receiptObject(), transferId, session.sessionId)
             }
         }
+    }
+
+    // A temporary gateway may also answer 401 or 403. Only an explicit peer denial ends polling.
+    private fun Response.closesFileReceipt(): Boolean {
+        if (code != 401 && code != 403 && code != 410) return false
+        val fields = smallJson(1024) ?: return false
+        val status = fields["status"]
+        if (status != null && (status !is JsonPrimitive || status.isString || status.intOrNull != code)) return false
+        val reason = fields["error"] as? JsonPrimitive ?: return false
+        return reason.isString && reason.content in setOf("invalid or expired Gaze-Lock session token", "invalid_session_token", "receipt_access_ended")
+    }
+
+    // The same LAN address can later belong to a different device. Its rejection says nothing about the original receipt.
+    private fun receiptPeerMatches(baseUrl: String, peerId: String): Boolean {
+        val url = baseUrl.toHttpUrl().newBuilder().addPathSegments("api/v1/self").build()
+        val call = http.newCall(Request.Builder().url(url).get().build())
+        call.timeout().timeout(3, TimeUnit.SECONDS)
+        return call.execute().use { response ->
+            if (response.code != 200) return@use false
+            val id = response.smallJson(16 * 1024)?.get("peer_id") as? JsonPrimitive
+            id?.isString == true && id.content == peerId
+        }
+    }
+
+    private fun Response.smallJson(limit: Int): JsonObject? {
+        val content = body ?: return null
+        val type = content.contentType()
+        if (type?.type != "application" || type.subtype != "json") return null
+        val source = content.source()
+        if (source.request(limit.toLong() + 1)) return null
+        return try {
+            Json.parseToJsonElement(source.readUtf8()) as? JsonObject
+        } catch (_: IllegalArgumentException) { null }
     }
 
     private fun Response.receiptObject(): JsonObject {

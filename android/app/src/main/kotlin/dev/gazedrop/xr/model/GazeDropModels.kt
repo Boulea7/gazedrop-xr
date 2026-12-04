@@ -181,6 +181,7 @@ data class TransferRecord(
     val error: String = "",
     val startedAt: String = "",
     val completedAt: String = "",
+    val receiptCheck: String? = null,
 )
 
 @Serializable

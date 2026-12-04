@@ -19,6 +19,7 @@ import dev.gazedrop.xr.model.GazeSession
 import dev.gazedrop.xr.model.IdentityCard
 import dev.gazedrop.xr.model.InboxItem
 import dev.gazedrop.xr.model.OutgoingDelivery
+import dev.gazedrop.xr.model.ReceiptEnd
 import dev.gazedrop.xr.model.RadarPeerPlacement
 import dev.gazedrop.xr.model.TransferRecord
 import dev.gazedrop.xr.model.excerptRecipient
@@ -561,7 +562,9 @@ class GazeDropController private constructor(context: Context) {
                     if (!session.isCurrent()) break
                     val result = receiptSlots.withPermit {
                         if (!session.isCurrent()) return@withPermit null
-                        _state.update { it.updateOutgoing(attemptId) { item -> item.copy(isCheckingReceipt = true) } }
+                        _state.update { it.updateOutgoing(attemptId) { item ->
+                            if (item.canCheckReceipt) item.copy(isCheckingReceipt = true) else item
+                        } }
                         if (capsuleId == null) {
                             api.fetchTransferReceipt(session.targetUrl, session, transferId).map { receipt ->
                                 { current: OutgoingDelivery -> current.afterReceipt(receipt) }
@@ -572,15 +575,15 @@ class GazeDropController private constructor(context: Context) {
                             }
                         }
                     } ?: break
-                    if (!session.isCurrent() || result.exceptionOrNull() is ReceiptAccessEnded) break
                     _state.update { it.updateOutgoing(attemptId) { item ->
-                        result.getOrNull()?.invoke(item) ?: item.copy(phase = DeliveryPhase.RECEIPT_UNAVAILABLE, isCheckingReceipt = false)
+                        item.finishReceiptCheck(session.isCurrent(), result.exceptionOrNull() is ReceiptAccessEnded, result.getOrNull())
                     } }
                     if (state.value.outgoingDeliveries.none { it.attemptId == attemptId && it.awaitsDecision }) return@launch
                     interval = (interval * 2).coerceAtMost(20_000L)
                 }
+                // The loop also ends when the original pairing expires before a request starts.
+                _state.update { it.updateOutgoing(attemptId) { item -> item.stopChecking(ReceiptEnd.PAIRING_EXPIRED) } }
             } finally {
-                _state.update { it.updateOutgoing(attemptId) { item -> item.stopChecking() } }
                 receiptWakeups.remove(attemptId)
                 wakeup.close()
             }
